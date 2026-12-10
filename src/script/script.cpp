@@ -165,6 +165,9 @@ std::string GetOpName(opcodetype opcode)
     case OP_CHECKSHRINCSVERIFY     : return "OP_CHECKSHRINCSVERIFY";
     case OP_CHECKSHRINCSADD        : return "OP_CHECKSHRINCSADD";
 
+    // bip-tripwire
+    case OP_TRIPWIRE               : return "OP_TRIPWIRE";
+
     case OP_INVALIDOPCODE          : return "OP_INVALIDOPCODE";
 
     } // no default case, so the compiler can warn about missing cases

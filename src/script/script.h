@@ -77,6 +77,12 @@ inline constexpr int64_t VALIDATION_WEIGHT_BK511{195};
 // bytes, since a SHRINCS signature is at least 548 bytes and cannot be copied.
 inline constexpr int64_t VALIDATION_WEIGHT_SHRINCS{500};
 
+// bip-tripwire: in a tapscript that contains OP_TRIPWIRE, a public key of this size fails
+// every signature opcode like an empty signature. OP_TRIPWIRE leaves TRIPWIRE_DEAD_KEY in
+// place of a key whose length has tripped.
+inline constexpr size_t TRIPWIRE_DEAD_KEY_SIZE{2};
+inline constexpr std::array<unsigned char, TRIPWIRE_DEAD_KEY_SIZE> TRIPWIRE_DEAD_KEY{0xde, 0xad};
+
 // Size of a SHRINCS public key in tapscript: a version byte, then the SHRINCS key (bip-checkshrincs).
 inline constexpr size_t SHRINCS_TAPSCRIPT_PUBKEY_SIZE{49};
 
@@ -233,6 +239,9 @@ enum opcodetype
     OP_CHECKSHRINCS = 0xd2,
     OP_CHECKSHRINCSVERIFY = 0xd3,
     OP_CHECKSHRINCSADD = 0xd4,
+
+    // bip-tripwire (tapscript only), redefined from OP_SUCCESS213
+    OP_TRIPWIRE = 0xd5,
 
     OP_INVALIDOPCODE = 0xff,
 };

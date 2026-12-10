@@ -362,6 +362,18 @@ static bool EvalChecksigPreTapscript(const valtype& vchSig, const valtype& vchPu
  *  at most 520 bytes. A new opcode whose output can be large must fail the same way. */
 static bool IsLarge(const valtype& v) { return v.size() > MAX_SCRIPT_ELEMENT_SIZE; }
 
+/** Whether keys of this size have tripped for the block being validated (bip-tripwire). */
+static bool TripwireTripped(script_verify_flags flags, size_t key_size)
+{
+    switch (key_size) {
+    case 32: return (flags & SCRIPT_VERIFY_TRIPPED32) != 0;
+    case 48: return (flags & SCRIPT_VERIFY_TRIPPED48) != 0;
+    case 49: return (flags & SCRIPT_VERIFY_TRIPPED49) != 0;
+    case 64: return (flags & SCRIPT_VERIFY_TRIPPED64) != 0;
+    default: return false;
+    }
+}
+
 static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
     assert(sigversion == SigVersion::TAPSCRIPT);
@@ -372,6 +384,12 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
      *    the script execution fails when using empty signature with invalid public key;
      *    the script execution fails when using non-empty invalid signature.
      */
+    // In a script that contains OP_TRIPWIRE, a 2-byte key fails like an empty signature,
+    // whatever the signature, and costs nothing (bip-tripwire).
+    if (execdata.m_tripwire_script && pubkey.size() == TRIPWIRE_DEAD_KEY_SIZE) {
+        success = false;
+        return true;
+    }
     // 49-byte keys, the size of a SHRINCS key in tapscript, fail whatever the signature (bip-checkshrincs).
     if ((flags & SCRIPT_VERIFY_CHECKSHRINCS) && pubkey.size() == SHRINCS_TAPSCRIPT_PUBKEY_SIZE) {
         return set_error(serror, SCRIPT_ERR_SHRINCS_KEY_IN_CHECKSIG);
@@ -421,6 +439,11 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
 static bool EvalCheckShrincs(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
     assert(sigversion == SigVersion::TAPSCRIPT);
+    // A dead key, as in OP_CHECKSIG* (bip-tripwire).
+    if (execdata.m_tripwire_script && pubkey.size() == TRIPWIRE_DEAD_KEY_SIZE) {
+        success = false;
+        return true;
+    }
     if (pubkey.size() != SHRINCS_TAPSCRIPT_PUBKEY_SIZE) return set_error(serror, SCRIPT_ERR_SHRINCS_PUBKEY_SIZE);
     success = !sig.empty();
     if (!success) return true;
@@ -1197,6 +1220,20 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     popstack(stack);
                     popstack(stack);
                     stack.push_back((num + (success ? 1 : 0)).getvch());
+                }
+                break;
+
+                case OP_TRIPWIRE:
+                {
+                    // Reached only in tapscript with SCRIPT_VERIFY_TRIPWIRE: there it is
+                    // OP_SUCCESS213 otherwise, and elsewhere an invalid opcode.
+                    if (sigversion != SigVersion::TAPSCRIPT || !(flags & SCRIPT_VERIFY_TRIPWIRE)) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+
+                    // (key -- key | dead key)
+                    if (stack.size() < 1) return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+                    if (TripwireTripped(flags, stacktop(-1).size())) {
+                        stacktop(-1).assign(TRIPWIRE_DEAD_KEY.begin(), TRIPWIRE_DEAD_KEY.end());
+                    }
                 }
                 break;
 
@@ -2016,6 +2053,10 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
                 large_elements = true;
                 continue;
             }
+            if ((flags & SCRIPT_VERIFY_TRIPWIRE) && opcode == OP_TRIPWIRE) {
+                execdata.m_tripwire_script = true;
+                continue;
+            }
             if (IsOpSuccess(opcode)) {
                 if (flags & SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS) {
                     return set_error(serror, SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
@@ -2433,6 +2474,11 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(DISCOURAGE_OP_SUCCESS),
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),
         FLAG_NAME(P2MR),
+        FLAG_NAME(TRIPWIRE),
+        FLAG_NAME(TRIPPED32),
+        FLAG_NAME(TRIPPED48),
+        FLAG_NAME(TRIPPED49),
+        FLAG_NAME(TRIPPED64),
         FLAG_NAME(BKCURVES),
         FLAG_NAME(CHECKSHRINCS),
     };

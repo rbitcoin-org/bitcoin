@@ -156,6 +156,16 @@ enum class script_verify_flag_name : uint8_t {
     // program, and the script leaf versions defined for them.
     SCRIPT_VERIFY_P2MR,
 
+    // OP_TRIPWIRE in tapscript, and 2-byte dead keys in the scripts that contain it (bip-tripwire)
+    SCRIPT_VERIFY_TRIPWIRE,
+
+    // Chain state, not rules: the key lengths tripped for the block being validated (bip-tripwire).
+    // OP_TRIPWIRE replaces a key of a tripped length with the dead key.
+    SCRIPT_VERIFY_TRIPPED32,
+    SCRIPT_VERIFY_TRIPPED48,
+    SCRIPT_VERIFY_TRIPPED49,
+    SCRIPT_VERIFY_TRIPPED64,
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER
@@ -234,6 +244,9 @@ struct ScriptExecutionData
     bool m_annex_present;
     //! Hash of the annex data.
     uint256 m_annex_hash;
+
+    //! Whether the tapscript contains OP_TRIPWIRE, so that 2-byte keys are dead keys (bip-tripwire).
+    bool m_tripwire_script = false;
 
     //! Whether m_validation_weight_left is initialized.
     bool m_validation_weight_left_init = false;

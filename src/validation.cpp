@@ -1133,6 +1133,12 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_P2MR)) scriptVerifyFlags &= ~SCRIPT_VERIFY_P2MR;
     if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_BKCURVES)) scriptVerifyFlags &= ~SCRIPT_VERIFY_BKCURVES;
     if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_CHECKSHRINCS)) scriptVerifyFlags &= ~SCRIPT_VERIFY_CHECKSHRINCS;
+    if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_TRIPWIRE)) {
+        scriptVerifyFlags &= ~SCRIPT_VERIFY_TRIPWIRE;
+    } else {
+        // The key lengths tripped for the next block (bip-tripwire).
+        scriptVerifyFlags |= TrippedScriptFlags(tip->m_tripwire_tripped);
+    }
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -1172,6 +1178,12 @@ bool MemPoolAccept::ConsensusScriptChecks(Workspace& ws)
     // invalid blocks (using TestBlockValidity), however allowing such
     // transactions into the mempool can be exploited as a DoS attack.
     script_verify_flags currentBlockScriptVerifyFlags{GetBlockScriptFlags(*m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman)};
+    // The policy checks used the key lengths tripped for the next block, so these must too
+    // (bip-tripwire): the tip's own trips apply from the next block on.
+    if (currentBlockScriptVerifyFlags & SCRIPT_VERIFY_TRIPWIRE) {
+        currentBlockScriptVerifyFlags &= ~TrippedScriptFlags(TRIPWIRE_32 | TRIPWIRE_48 | TRIPWIRE_49 | TRIPWIRE_64);
+        currentBlockScriptVerifyFlags |= TrippedScriptFlags(m_active_chainstate.m_chain.Tip()->m_tripwire_tripped);
+    }
 
     if (!CheckInputsFromMempoolAndCache(tx, state, m_view, m_pool, currentBlockScriptVerifyFlags,
                                         ws.m_precomputed_txdata, m_active_chainstate.CoinsTip(), GetValidationCache())) {
@@ -2312,6 +2324,71 @@ ConsensusScriptVerifyFlags add_pending_flag(const Consensus::Params& params, aut
 }
 } // namespace
 
+/** bip-tripwire: the script flags of a mask of tripped key lengths. */
+script_verify_flags TrippedScriptFlags(uint8_t tripped)
+{
+    script_verify_flags flags{SCRIPT_VERIFY_NONE};
+    if (tripped & TRIPWIRE_32) flags |= SCRIPT_VERIFY_TRIPPED32;
+    if (tripped & TRIPWIRE_48) flags |= SCRIPT_VERIFY_TRIPPED48;
+    if (tripped & TRIPWIRE_49) flags |= SCRIPT_VERIFY_TRIPPED49;
+    if (tripped & TRIPWIRE_64) flags |= SCRIPT_VERIFY_TRIPPED64;
+    return flags;
+}
+
+/** bip-tripwire: the key lengths a block's spends trip, given the outputs they spend. A tripwire
+ *  output is the P2MR output of the single leaf <key> OP_CHECKSIG (OP_CHECKSHRINCS for a 49-byte
+ *  key). A length counts only while P2MR, the tripwire and the deployment that verifies its key
+ *  type are active, so that spending the output proves a signature under the key. */
+static uint8_t TripwireTrips(const CBlock& block, const CCoinsViewCache& view, const CBlockIndex& block_index, const ChainstateManager& chainman)
+{
+    if (!DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_TRIPWIRE) ||
+        !DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_P2MR)) {
+        return 0;
+    }
+    const bool bk{DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_BKCURVES)};
+    const bool shrincs{DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_CHECKSHRINCS)};
+    const auto& keys{chainman.GetConsensus().tripwire_keys};
+    constexpr std::array<uint8_t, 4> bits{TRIPWIRE_32, TRIPWIRE_48, TRIPWIRE_49, TRIPWIRE_64};
+    const std::array<bool, 4> enabled{true, bk, shrincs, bk};
+    std::array<CScript, 4> spks;
+    for (size_t i{0}; i < keys.size(); ++i) {
+        const CScript leaf{CScript{} << keys[i] << (keys[i].size() == SHRINCS_TAPSCRIPT_PUBKEY_SIZE ? OP_CHECKSHRINCS : OP_CHECKSIG)};
+        spks[i] = CScript{} << OP_2 << ToByteVector(ComputeTapleafHash(TAPROOT_LEAF_TAPSCRIPT, leaf));
+    }
+    uint8_t trips{0};
+    for (const auto& tx : block.vtx) {
+        if (tx->IsCoinBase()) continue;
+        for (const CTxIn& in : tx->vin) {
+            const CScript& spk{view.AccessCoin(in.prevout).out.scriptPubKey};
+            for (size_t i{0}; i < spks.size(); ++i) {
+                if (enabled[i] && spk == spks[i]) trips |= bits[i];
+            }
+        }
+    }
+    return trips;
+}
+
+/** bip-tripwire: whether a transaction runs a tapscript that contains OP_TRIPWIRE. Its validity
+ *  can change when the tripped key lengths do. Looks at the leaf script of every witness spend
+ *  with two or more elements, so it may also find scripts that are not tapscripts. */
+static bool SpendsTripwireScript(const CTransaction& tx)
+{
+    for (const CTxIn& in : tx.vin) {
+        const CScriptWitness& wit{in.scriptWitness};
+        size_t n{wit.size()};
+        if (n >= 2 && !wit[n - 1].empty() && wit[n - 1][0] == ANNEX_TAG) --n;
+        if (n < 2) continue;
+        const auto item{wit[n - 2]};
+        const CScript script(item.begin(), item.end());
+        CScript::const_iterator pc{script.begin()};
+        opcodetype opcode;
+        while (pc < script.end() && script.GetOp(pc, opcode)) {
+            if (opcode == OP_TRIPWIRE) return true;
+        }
+    }
+    return false;
+}
+
 script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensus::Params& params)
 {
     ConsensusScriptVerifyFlags flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT};
@@ -2322,6 +2399,7 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_BKCURVES>(params, Consensus::DEPLOYMENT_BKCURVES);
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSHRINCS>(params, Consensus::DEPLOYMENT_CHECKSHRINCS);
     flags |= add_pending_flag<SCRIPT_VERIFY_P2MR>(params, Consensus::DEPLOYMENT_P2MR);
+    flags |= add_pending_flag<SCRIPT_VERIFY_TRIPWIRE>(params, Consensus::DEPLOYMENT_TRIPWIRE);
 
     return flags;
 }
@@ -2381,11 +2459,21 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags |= SCRIPT_VERIFY_CHECKSHRINCS;
     }
 
+    // OP_TRIPWIRE (bip-tripwire)
+    const bool tripwire{DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_TRIPWIRE)};
+    if (tripwire) {
+        flags |= SCRIPT_VERIFY_TRIPWIRE;
+    }
+
     // Note: flags returned from this function must also be included in
     // GetAllConsensusScriptFlags() above.
     Assume((chainman.m_all_consensus_script_flags & flags) == flags);
 
-    return flags;
+    // The key lengths tripped by an ancestor (bip-tripwire). They are chain state, not rules,
+    // so they are not consensus flags of their own.
+    script_verify_flags ret{flags};
+    if (tripwire) ret |= TrippedScriptFlags(block_index.pprev ? block_index.pprev->m_tripwire_tripped : 0);
+    return ret;
 }
 
 
@@ -2615,6 +2703,9 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     std::optional<CCheckQueueControl<CScriptCheck>> control;
     if (auto& queue = m_chainman.GetCheckQueue(); queue.HasThreads() && fScriptChecks) control.emplace(queue);
 
+    // bip-tripwire: decided from the spent outputs, before they are spent.
+    const uint8_t trips{TripwireTrips(block, view, *pindex, m_chainman)};
+
     std::vector<int> prevheights;
     CAmount nFees = 0;
     int nInputs = 0;
@@ -2732,6 +2823,18 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     if (fJustCheck) {
         return true;
     }
+
+    // Record the key lengths this block trips (bip-tripwire). They are a function of the block
+    // and the outputs it spends, so they do not depend on whether scripts were checked.
+    // (The spent coins are gone from the view by now; trips were computed before spending.)
+    pindex->m_tripwire_trips = trips;
+    pindex->m_tripwire_tripped = (pindex->pprev ? pindex->pprev->m_tripwire_tripped : 0) | trips;
+    if (trips) {
+        pindex->nStatus |= BLOCK_TRIPWIRE_TRIPS;
+    } else {
+        pindex->nStatus &= ~BLOCK_TRIPWIRE_TRIPS;
+    }
+    m_blockman.m_dirty_blockindex.insert(pindex);
 
     if (!m_blockman.WriteBlockUndo(blockundo, state, *pindex)) {
         return false;
@@ -3380,6 +3483,11 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex&
         // If any blocks were disconnected, disconnectpool may be non empty.  Add
         // any disconnected transactions back to the mempool.
         MaybeUpdateMempoolForReorg(disconnectpool, true);
+    }
+    // When the key lengths tripped for the next block change, in either direction, transactions
+    // whose scripts contain OP_TRIPWIRE may have changed validity (bip-tripwire). Drop them.
+    if (m_mempool && pindexOldTip && m_chain.Tip() && pindexOldTip->m_tripwire_tripped != m_chain.Tip()->m_tripwire_tripped) {
+        m_mempool->removeForReorg(m_chain, [](CTxMemPool::txiter it) { return SpendsTripwireScript(it->GetTx()); });
     }
     if (m_mempool) m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1);
 

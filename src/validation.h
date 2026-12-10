@@ -1442,11 +1442,15 @@ inline constexpr script_verify_flags CONSENSUS_SCRIPT_VERIFY_FLAGS{
     | SCRIPT_VERIFY_BKCURVES
     | SCRIPT_VERIFY_CHECKSHRINCS
     | SCRIPT_VERIFY_P2MR
+    | SCRIPT_VERIFY_TRIPWIRE
 };
 
 // Returns the script flags which should be checked for a given block
 // (a subset of CONSENSUS_SCRIPT_VERIFY_FLAGS)
 script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const ChainstateManager& chainman);
+
+/** bip-tripwire: the script flags of a mask of tripped key lengths (TRIPWIRE_32 etc.). */
+script_verify_flags TrippedScriptFlags(uint8_t tripped);
 
 /** The context CheckInputScripts is called in, which decides how a
  *  script failure is reported: as a consensus failure for blocks,
