@@ -259,15 +259,21 @@ class P2MRTest(BitcoinTestFramework):
             self.block_submit([tx], ERR_MISMATCH, msg)
 
         self.log.info("Relay: P2MR spends are standard only where P2MR is active")
-        utxos = self.fund(tree, 2)
+        utxos = self.fund(tree, 3)
 
-        def secp_spend():
+        def leaf_spend(name, make_stack):
             tx, spent = self.spend(next(utxos))
             tx.wit.vtxinwit = [CTxInWitness()]
-            tx.wit.vtxinwit[0].scriptWitness.stack = schnorr(tree, "secp")(tx, spent) + [bytes(tree.leaves["secp"][1]), tree.control("secp")]
+            tx.wit.vtxinwit[0].scriptWitness.stack = make_stack(tx, spent) + [bytes(tree.leaves[name][1]), tree.control(name)]
             return tx.serialize().hex()
+
+        def secp_spend():
+            return leaf_spend("secp", schnorr(tree, "secp"))
         res = self.nodes[0].testmempoolaccept([secp_spend()])[0]
         assert res["allowed"], res
+        self.log.info("Relay: P2MR has Taproot's tapscript stack item limit of 80 bytes, so a bk383 signature is nonstandard")
+        res = self.nodes[0].testmempoolaccept([leaf_spend("bk383", bk383(tree, "bk383"))])[0]
+        assert_equal(res["reject-reason"], "bad-witness-nonstandard")
         self.restart_node(0, extra_args=["-testactivationheight=p2mr@100000"])
         res = self.nodes[0].testmempoolaccept([secp_spend()])[0]
         assert not res["allowed"] and "Witness version reserved for soft-fork upgrades" in res["reject-reason"], res
