@@ -8,10 +8,13 @@ A P2MR output is a witness v2 program of 32 bytes, the root of a script tree.
 It is spent like a Taproot script path whose control block has no internal
 key. Leaves of version 0xc0 run as BIP 342 tapscript, at every depth of the
 tree, including a tree of a single leaf; other leaf versions succeed. The
-tapscript keys of bip-bk-tapscript work in P2MR as they do in Taproot.
+tapscript keys of bip-bk-tapscript, and OP_CHECKSHRINCS (bip-checkshrincs),
+work in P2MR as they do in Taproot.
 
 Spends go in blocks: relay policy does not concern this test.
 """
+
+import hashlib
 
 from test_framework import bk
 from test_framework.blocktools import (
@@ -19,6 +22,7 @@ from test_framework.blocktools import (
     create_block,
     create_coinbase,
 )
+from test_framework.crypto import shrincs
 from test_framework.key import (
     compute_xonly_pubkey,
     generate_privkey,
@@ -39,12 +43,14 @@ from test_framework.script import (
     OP_2DUP,
     OP_CHECKSIG,
     OP_CHECKSIGADD,
+    OP_CHECKSHRINCS,
     OP_CHECKSIGVERIFY,
     OP_FALSE,
     OP_NUMEQUAL,
     TaprootSignatureHash,
     taproot_tree_helper,
 )
+from test_framework.script_assets import AssetDump, FLAGS_ALL
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -58,6 +64,7 @@ ERR_MISMATCH = "Witness program hash mismatch"
 ERR_CONTROL_SIZE = "Invalid Taproot control block size"
 ERR_CONTROL_BIT = "The lowest bit of the first byte of a P2MR control block must be set"
 ERR_WEIGHT = "Too much signature validation relative to witness weight"
+ERR_SHRINCS_SIG = "Invalid SHRINCS signature"
 ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty top stack element"
 
 
@@ -75,6 +82,10 @@ class Tree:
 
 
 class P2MRTest(BitcoinTestFramework):
+    def add_options(self, parser):
+        parser.add_argument("--dumpassets", dest="dump_assets", default=None,
+                            help="append every spend, as script_assets_test entries, to this JSON file")
+
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
@@ -127,9 +138,11 @@ class P2MRTest(BitcoinTestFramework):
             stack.append(annex)
         tx.wit.vtxinwit = [CTxInWitness()]
         tx.wit.vtxinwit[0].scriptWitness.stack = stack
+        self.dump.add(tx, spent, 0, FLAGS_ALL, f"p2mr/{name}: {msg}", err)
         self.block_submit([tx], err, msg)
 
     def run_test(self):
+        self.dump = AssetDump(self.options.dump_assets)
         self.wallet = MiniWallet(self.nodes[0])
         self.generate(self.wallet, 101)
 
@@ -137,9 +150,15 @@ class P2MRTest(BitcoinTestFramework):
         pk = compute_xonly_pubkey(sk)[0]
         bk_sk = (7).to_bytes(bk.BK383.size, "big")
         bk_pk = bk.pubkey_gen(bk.BK383, bk_sk)
+        sh_sk, sh_pk = shrincs.shrincs_keygen(hashlib.sha384(b"p2mr").digest(), bytes([0, 4]))
+        sh_pk49 = bytes([0x00]) + sh_pk
 
         def schnorr(tree, name, annex=None):
             return lambda tx, sp: [sign_schnorr(sk, self.sighash(tx, sp, tree, name, annex=annex), bytes(32))]
+
+        def shrincs_sig(tree, name, counter):
+            return lambda tx, sp: [shrincs.shrincs_sign(self.sighash(tx, sp, tree, name, key_version=0x03), b"bitcoin/tapscript",
+                                                        sh_sk, counter, None)]
 
         def bk383(tree, name):
             return lambda tx, sp: [bk.sign(bk.BK383, self.sighash(tx, sp, tree, name, key_version=0x01), bk_sk, bytes(32))]
@@ -148,14 +167,18 @@ class P2MRTest(BitcoinTestFramework):
         tree = Tree([("secp", CScript([pk, OP_CHECKSIG])),
                      [("bk383", CScript([bk_pk, OP_CHECKSIG])),
                       ("reuse", CScript([bk_pk] + [OP_2DUP, OP_CHECKSIGVERIFY] * 3 + [OP_CHECKSIG])),
-                      ("future", CScript([OP_FALSE]), 0xc2)]])
-        utxos = self.fund(tree, 14)
+                      ("future", CScript([OP_FALSE]), 0xc2)],
+                     ("shrincs", CScript([sh_pk49, OP_CHECKSHRINCS]))])
+        utxos = self.fund(tree, 17)
         self.attempt(utxos, tree, "secp", schnorr(tree, "secp"), None, "secp256k1 key, valid signature")
         self.attempt(utxos, tree, "secp", lambda tx, sp: [b"\x01" * 64], ERR_SIG, "secp256k1 key, invalid signature")
         self.attempt(utxos, tree, "secp", lambda tx, sp: [b""], ERR_EVAL_FALSE, "secp256k1 key, empty signature leaves false")
         self.attempt(utxos, tree, "bk383", bk383(tree, "bk383"), None, "bk383 key, valid signature")
         self.attempt(utxos, tree, "bk383", lambda tx, sp: [b"\x01" * 96], ERR_BK_SIG, "bk383 key, invalid signature")
         self.attempt(utxos, tree, "reuse", bk383(tree, "reuse"), ERR_WEIGHT, "four bk383 checks exhaust the budget")
+        self.attempt(utxos, tree, "shrincs", shrincs_sig(tree, "shrincs", 0), None, "SHRINCS key, stateful signature")
+        self.attempt(utxos, tree, "shrincs", shrincs_sig(tree, "shrincs", None), None, "SHRINCS key, stateless signature (5777 bytes)")
+        self.attempt(utxos, tree, "shrincs", lambda tx, sp: [bytes([254]) + b"\x01" * 547], ERR_SHRINCS_SIG, "SHRINCS key, invalid signature")
         self.attempt(utxos, tree, "future", lambda tx, sp: [], None, "leaf version 0xc2 succeeds unexecuted")
         bad_bit = bytes([tree.control("secp")[0] & 0xfe]) + tree.control("secp")[1:]
         self.attempt(utxos, tree, "secp", schnorr(tree, "secp"), ERR_CONTROL_BIT, "lowest bit of the control byte unset",
@@ -190,14 +213,14 @@ class P2MRTest(BitcoinTestFramework):
 
         self.log.info("Witness stacks too small for a script path")
         utxos = self.fund(tree, 2)
-        tx, _ = self.spend(next(utxos))
-        tx.wit.vtxinwit = [CTxInWitness()]
-        tx.wit.vtxinwit[0].scriptWitness.stack = [tree.control("future")]
-        self.block_submit([tx], ERR_MISMATCH, "one element")
-        tx, _ = self.spend(next(utxos))
-        tx.wit.vtxinwit = [CTxInWitness()]
-        tx.wit.vtxinwit[0].scriptWitness.stack = [tree.control("future"), bytes([ANNEX_TAG])]
-        self.block_submit([tx], ERR_MISMATCH, "two elements, the last an annex")
+        for stack, msg in (([tree.control("future")], "one element"),
+                           ([tree.control("future"), bytes([ANNEX_TAG])], "two elements, the last an annex")):
+            tx, spent = self.spend(next(utxos))
+            tx.wit.vtxinwit = [CTxInWitness()]
+            tx.wit.vtxinwit[0].scriptWitness.stack = stack
+            self.dump.add(tx, spent, 0, FLAGS_ALL, f"p2mr/short: {msg}", ERR_MISMATCH)
+            self.block_submit([tx], ERR_MISMATCH, msg)
+        self.dump.write()
 
 
 if __name__ == '__main__':

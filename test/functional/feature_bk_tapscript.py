@@ -43,6 +43,7 @@ from test_framework.script import (
     TaprootSignatureHash,
     taproot_construct,
 )
+from test_framework.script_assets import AssetDump, FLAGS_ALL, flags_without
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -106,6 +107,10 @@ class CurveCase:
 
 
 class BkTapscriptTest(BitcoinTestFramework):
+    def add_options(self, parser):
+        parser.add_argument("--dumpassets", dest="dump_assets", default=None,
+                            help="append every spend, as script_assets_test entries, to this JSON file")
+
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
@@ -167,6 +172,7 @@ class BkTapscriptTest(BitcoinTestFramework):
         def attempt(leaf, make_stack, err, msg):
             tx, spent = self.spend(case, next(utxos))
             self.set_witness(case, tx, leaf, make_stack(tx, spent))
+            self.dump.add(tx, spent, 0, FLAGS_ALL, f"bk/{case.C.name}: {msg}", err)
             self.block_submit([tx], err, f"{case.C.name}: {msg}")
 
         attempt("single", lambda tx, sp: [self.sign(case, tx, sp, "single", 0, SIGHASH_ALL)], None,
@@ -212,6 +218,7 @@ class BkTapscriptTest(BitcoinTestFramework):
                                  ("reuse", [b"\x01"], f"{REUSE + 1} checks of one key cost 50 each")):
             tx, spent = self.spend(case, next(utxos))
             self.set_witness(case, tx, leaf, stack)
+            self.dump.add(tx, spent, 0, flags_without("BKCURVES"), f"bk/inactive/{case.C.name}: {msg}", None)
             self.block_submit([tx], None, f"{case.C.name}: {msg}")
 
     def fund_unchecked(self, case, count):
@@ -226,6 +233,7 @@ class BkTapscriptTest(BitcoinTestFramework):
         return [(COutPoint(split.txid_int, i), split.vout[i]) for i in range(count)]
 
     def run_test(self):
+        self.dump = AssetDump(self.options.dump_assets)
         self.wallet = MiniWallet(self.nodes[0])
         self.generate(self.wallet, 101)
         cases = (CurveCase(bk.BK383, 0x01), CurveCase(bk.BK511, 0x02))
@@ -234,6 +242,7 @@ class BkTapscriptTest(BitcoinTestFramework):
         self.restart_node(0, extra_args=["-vbparams=bkcurves:-2:0"])
         for case in cases:
             self.test_inactive(case)
+        self.dump.write()
 
 
 if __name__ == '__main__':

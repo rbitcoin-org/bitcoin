@@ -79,6 +79,7 @@ from test_framework.script import (
     TaprootSignatureHash,
     taproot_construct,
 )
+from test_framework.script_assets import AssetDump, FLAGS_ALL, flags_without
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -119,6 +120,10 @@ class ShrincsKey:
 
 
 class CheckShrincsTest(BitcoinTestFramework):
+    def add_options(self, parser):
+        parser.add_argument("--dumpassets", dest="dump_assets", default=None,
+                            help="append every spend, as script_assets_test entries, to this JSON file")
+
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
@@ -170,6 +175,7 @@ class CheckShrincsTest(BitcoinTestFramework):
         tx, spent = self.spend()
         tx.wit.vtxinwit = [CTxInWitness()]
         tx.wit.vtxinwit[0].scriptWitness.stack = make_stack(tx, spent) + [bytes(self.tap.leaves[leaf].script), self.control(leaf)]
+        self.dump.add(tx, spent, 0, self.flags, f"checkshrincs/{leaf}: {msg}", err)
         self.block_submit([tx], err, msg)
 
     def budget(self, leaf, stack):
@@ -177,6 +183,8 @@ class CheckShrincsTest(BitcoinTestFramework):
         return 50 + len(ser_string_vector(stack + [bytes(self.tap.leaves[leaf].script), self.control(leaf)]))
 
     def run_test(self):
+        self.dump = AssetDump(self.options.dump_assets)
+        self.flags = FLAGS_ALL
         self.wallet = MiniWallet(self.nodes[0])
         self.generate(self.wallet, 101)
 
@@ -308,9 +316,11 @@ class CheckShrincsTest(BitcoinTestFramework):
 
         self.log.info("Deployment inactive: the opcodes are OP_SUCCESSx, 49-byte keys an unknown type")
         self.restart_node(0, extra_args=["-vbparams=checkshrincs:-2:0"])
+        self.flags = flags_without("CHECKSHRINCS")
         self.attempt("single", lambda tx, sp: [b"\x01"], None, "OP_SUCCESS210 with a garbage signature")
         self.attempt("checksig49_true", lambda tx, sp: [b"\x01"], None, "49-byte key with a garbage signature")
         self.attempt("dup", lambda tx, sp: [big], None, "OP_SUCCESS210 in an unexecuted branch")
+        self.dump.write()
 
 
 if __name__ == '__main__':
