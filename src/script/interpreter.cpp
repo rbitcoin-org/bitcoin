@@ -1805,14 +1805,6 @@ bool GenericTransactionSignatureChecker<T>::VerifyShrincsSignature(std::span<con
     return shrincs::Verify(sighash, sig, CONTEXT, pubkey);
 }
 
-/** The length of a SHRINCS signature without hash type, given its first (indicator) byte. */
-static size_t ShrincsSignatureSize(uint8_t indicator)
-{
-    if (indicator == 255) return shrincs::STATELESS_SIGNATURE_SIZE;
-    const size_t depth{size_t{255} - indicator};
-    return 1 + 16 + (std::min<size_t>(depth, 64) + 7) / 8 + 2 + 512 + 16 * depth;
-}
-
 template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckECDSASignature(const std::vector<unsigned char>& vchSigIn, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const
 {
@@ -1898,7 +1890,7 @@ bool GenericTransactionSignatureChecker<T>::CheckShrincsSignature(std::span<cons
     assert(pubkey.size() == SHRINCS_TAPSCRIPT_PUBKEY_SIZE && pubkey[0] == 0x00);
     assert(!sig.empty());
     // The indicator byte fixes the signature length, so one more byte is the hash type.
-    const size_t len{ShrincsSignatureSize(sig[0])};
+    const size_t len{shrincs::SignatureSize(sig[0])};
     if (sig.size() != len && sig.size() != len + 1) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG_SIZE);
 
     uint8_t hashtype = SIGHASH_DEFAULT;
