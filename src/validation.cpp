@@ -2312,6 +2312,7 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY>(params, Consensus::DEPLOYMENT_CLTV);
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSEQUENCEVERIFY>(params, Consensus::DEPLOYMENT_CSV);
     flags |= add_pending_flag<SCRIPT_VERIFY_NULLDUMMY>(params, Consensus::DEPLOYMENT_SEGWIT);
+    flags |= add_pending_flag<SCRIPT_VERIFY_BKCURVES>(params, Consensus::DEPLOYMENT_BKCURVES);
 
     return flags;
 }
@@ -2354,6 +2355,11 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // Enforce BIP147 NULLDUMMY (activated simultaneously with segwit)
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_SEGWIT)) {
         flags |= SCRIPT_VERIFY_NULLDUMMY;
+    }
+
+    // bk383 and bk511 keys in tapscript (bip-bk-tapscript)
+    if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_BKCURVES)) {
+        flags |= SCRIPT_VERIFY_BKCURVES;
     }
 
     // Note: flags returned from this function must also be included in
