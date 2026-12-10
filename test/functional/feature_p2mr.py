@@ -24,6 +24,7 @@ from test_framework.blocktools import (
 )
 from test_framework.crypto import shrincs
 from test_framework.key import (
+    TaggedHash,
     compute_xonly_pubkey,
     generate_privkey,
     sign_schnorr,
@@ -34,6 +35,7 @@ from test_framework.messages import (
     CTxIn,
     CTxInWitness,
     CTxOut,
+    ser_string,
 )
 from test_framework.script import (
     ANNEX_TAG,
@@ -66,6 +68,9 @@ ERR_CONTROL_BIT = "The lowest bit of the first byte of a P2MR control block must
 ERR_WEIGHT = "Too much signature validation relative to witness weight"
 ERR_SHRINCS_SIG = "Invalid SHRINCS signature"
 ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty top stack element"
+ERR_PUSH_SIZE = "Push value size limit exceeded"
+ERR_STACK_SIZE = "Stack size limit exceeded"
+ERR_CLEANSTACK = "Stack size must be exactly one after execution"
 
 
 class Tree:
@@ -75,6 +80,21 @@ class Tree:
         leaves, root = taproot_tree_helper(scripts)
         self.leaves = {name: (version, script, branch) for name, version, script, branch, _ in leaves}
         self.spk = CScript([OP_2, root])
+
+    def control(self, name):
+        version, _, branch = self.leaves[name]
+        return bytes([version | 1]) + branch
+
+
+class PathTree:
+    """A P2MR output of one leaf under a Merkle path of the given sibling hashes."""
+
+    def __init__(self, name, script, path):
+        k = TaggedHash("TapLeaf", bytes([LEAF_VERSION_TAPSCRIPT]) + ser_string(script))
+        for e in path:
+            k = TaggedHash("TapBranch", min(k, e) + max(k, e))
+        self.leaves = {name: (LEAF_VERSION_TAPSCRIPT, script, b"".join(path))}
+        self.spk = CScript([OP_2, k])
 
     def control(self, name):
         version, _, branch = self.leaves[name]
@@ -210,6 +230,23 @@ class P2MRTest(BitcoinTestFramework):
         self.attempt(utxos, single, "leaf", both, None, "2-of-2 of bk383 and secp256k1 keys")
         self.attempt(utxos, single, "leaf", lambda tx, sp: [b"", b""], ERR_EVAL_FALSE, "empty signatures leave 0")
         self.attempt(utxos, single, "leaf", lambda tx, sp: [b"\x01" * 64, b""], ERR_SIG, "invalid signature")
+
+        self.log.info("Tapscript's consensus limits apply unchanged, as in a Taproot script path")
+        utxos = self.fund(tree, 4)
+        self.attempt(utxos, tree, "secp", lambda tx, sp: [b"\x01" * 521] + schnorr(tree, "secp")(tx, sp), ERR_PUSH_SIZE,
+                     "an initial stack element of 521 bytes")
+        self.attempt(utxos, tree, "secp", lambda tx, sp: [b""] * 1000 + schnorr(tree, "secp")(tx, sp), ERR_STACK_SIZE,
+                     "1001 initial stack elements")
+        self.attempt(utxos, tree, "future", lambda tx, sp: [b"\x01" * 521] * 1001, None,
+                     "leaf version 0xc2 is not tapscript, so no limit applies")
+        self.attempt(utxos, tree, "secp", lambda tx, sp: [b"\x01" * 520] * 998 + schnorr(tree, "secp")(tx, sp), ERR_CLEANSTACK,
+                     "999 initial stack elements of 520 bytes run (the key push makes 1000)")
+        deep_path = [bytes([i]) * 32 for i in range(128)]
+        deep = PathTree("deep", CScript([pk, OP_CHECKSIG]), deep_path)
+        utxos = self.fund(deep, 2)
+        self.attempt(utxos, deep, "deep", schnorr(deep, "deep"), None, "a Merkle path of 128 nodes")
+        self.attempt(utxos, deep, "deep", schnorr(deep, "deep"), ERR_CONTROL_SIZE, "a Merkle path of 129 nodes",
+                     control=deep.control("deep") + bytes(32))
 
         self.log.info("Witness stacks too small for a script path")
         utxos = self.fund(tree, 2)
