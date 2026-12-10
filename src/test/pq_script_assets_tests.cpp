@@ -100,6 +100,14 @@ BOOST_AUTO_TEST_CASE(pq_script_assets)
         if (!success) {
             BOOST_CHECK_MESSAGE(ScriptErrorString(err).find(test["error"].get_str()) != std::string::npos,
                                 comment + ": " + ScriptErrorString(err));
+            // "requires" names every deployment whose rules make the spend fail: without the
+            // others it fails the same way, so an implementation of only those can check it.
+            script_verify_flags required{SCRIPT_VERIFY_NONE};
+            for (const UniValue& name : test["requires"].getValues()) required |= ParseScriptFlags(name.get_str());
+            const script_verify_flags deployments{SCRIPT_VERIFY_BKCURVES | SCRIPT_VERIFY_CHECKSHRINCS | SCRIPT_VERIFY_P2MR};
+            BOOST_CHECK_MESSAGE(!Verify(spend, mtx, prevouts, idx, test_flags & ~(deployments & ~required), cache, err), comment + " (only required deployments)");
+            BOOST_CHECK_MESSAGE(ScriptErrorString(err).find(test["error"].get_str()) != std::string::npos,
+                                comment + " (only required deployments): " + ScriptErrorString(err));
         }
         for (const script_verify_flags varied : combinations) {
             const script_verify_flags flags{(test_flags & ~VARIED) | varied};

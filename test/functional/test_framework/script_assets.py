@@ -28,9 +28,11 @@ class AssetDump:
         self.path = path
         self.entries = []
 
-    def add(self, tx, prevouts, index, flags, comment, error):
+    def add(self, tx, prevouts, index, flags, comment, error, requires):
         """tx: the spending transaction, with the witness of input index set.
-        error None: the spend is valid; else the expected ScriptErrorString."""
+        error None: the spend is valid; else the expected ScriptErrorString.
+        requires: the flags of the deployments whose rules the spend exercises, so that an
+        implementation of some of them can check the entries that use only those."""
         wit = tx.wit.vtxinwit[index].scriptWitness.stack
         spend = OrderedDict([("scriptSig", tx.vin[index].scriptSig.hex()), ("witness", [x.hex() for x in wit])])
         entry = OrderedDict([
@@ -39,6 +41,7 @@ class AssetDump:
             ("index", index),
             ("flags", flags),
             ("comment", comment),
+            ("requires", sorted(requires)),
         ])
         if error is None:
             entry["success"] = spend

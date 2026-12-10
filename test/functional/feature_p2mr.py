@@ -137,7 +137,8 @@ class P2MRTest(BitcoinTestFramework):
             stack.append(annex)
         tx.wit.vtxinwit = [CTxInWitness()]
         tx.wit.vtxinwit[0].scriptWitness.stack = stack
-        self.dump.add(tx, spent, 0, FLAGS_ALL, f"p2mr/{name}: {msg}", err)
+        requires = {"P2MR"} | {"bk383": {"BKCURVES"}, "reuse": {"BKCURVES"}, "leaf": {"BKCURVES"}, "shrincs": {"CHECKSHRINCS"}}.get(name, set())
+        self.dump.add(tx, spent, 0, FLAGS_ALL, f"p2mr/{name}: {msg}", err, requires)
         self.block_submit([tx], err, msg)
 
     def run_test(self):
@@ -217,7 +218,7 @@ class P2MRTest(BitcoinTestFramework):
             tx, spent = self.spend(next(utxos))
             tx.wit.vtxinwit = [CTxInWitness()]
             tx.wit.vtxinwit[0].scriptWitness.stack = stack
-            self.dump.add(tx, spent, 0, FLAGS_ALL, f"p2mr/short: {msg}", ERR_MISMATCH)
+            self.dump.add(tx, spent, 0, FLAGS_ALL, f"p2mr/short: {msg}", ERR_MISMATCH, ["P2MR"])
             self.block_submit([tx], ERR_MISMATCH, msg)
 
         self.log.info("Relay: P2MR spends are standard only where P2MR is active")

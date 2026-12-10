@@ -173,7 +173,7 @@ class BkTapscriptTest(BitcoinTestFramework):
         def attempt(leaf, make_stack, err, msg):
             tx, spent = self.spend(case, next(utxos))
             self.set_witness(case, tx, leaf, make_stack(tx, spent))
-            self.dump.add(tx, spent, 0, FLAGS_ALL, f"bk/{case.C.name}: {msg}", err)
+            self.dump.add(tx, spent, 0, FLAGS_ALL, f"bk/{case.C.name}: {msg}", err, ["BKCURVES"])
             self.block_submit([tx], err, f"{case.C.name}: {msg}")
 
         attempt("single", lambda tx, sp: [self.sign(case, tx, sp, "single", 0, SIGHASH_ALL)], None,
@@ -219,7 +219,7 @@ class BkTapscriptTest(BitcoinTestFramework):
                                  ("reuse", [b"\x01"], f"{REUSE + 1} checks of one key cost 50 each")):
             tx, spent = self.spend(case, next(utxos))
             self.set_witness(case, tx, leaf, stack)
-            self.dump.add(tx, spent, 0, flags_without("BKCURVES"), f"bk/inactive/{case.C.name}: {msg}", None)
+            self.dump.add(tx, spent, 0, flags_without("BKCURVES"), f"bk/inactive/{case.C.name}: {msg}", None, ["BKCURVES"])
             # Relay treats the keys as unknown types, as before the soft fork.
             res = self.nodes[0].testmempoolaccept([tx.serialize().hex()])[0]
             assert not res["allowed"] and ERR_PUBKEYTYPE in res["reject-reason"], res

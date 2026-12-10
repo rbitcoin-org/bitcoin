@@ -175,7 +175,7 @@ class CheckShrincsTest(BitcoinTestFramework):
         tx, spent = self.spend()
         tx.wit.vtxinwit = [CTxInWitness()]
         tx.wit.vtxinwit[0].scriptWitness.stack = make_stack(tx, spent) + [bytes(self.tap.leaves[leaf].script), self.control(leaf)]
-        self.dump.add(tx, spent, 0, self.flags, f"checkshrincs/{leaf}: {msg}", err)
+        self.dump.add(tx, spent, 0, self.flags, f"checkshrincs/{leaf}: {msg}", err, ["CHECKSHRINCS"])
         if relay_error is not None:
             res = self.nodes[0].testmempoolaccept([tx.serialize().hex()])[0]
             assert not res["allowed"] and relay_error in res["reject-reason"], res
