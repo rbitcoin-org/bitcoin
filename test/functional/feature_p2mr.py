@@ -78,7 +78,6 @@ class P2MRTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
-        self.extra_args = [["-testactivationheight=p2mr@1"]]
 
     def block_submit(self, txs, err, msg):
         """err None: the block must be accepted; else rejected with err in the reason."""
