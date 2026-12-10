@@ -66,6 +66,18 @@ inline constexpr unsigned int ANNEX_TAG = 0x50;
 // Validation weight per passing signature (Tapscript only, see BIP 342).
 inline constexpr int64_t VALIDATION_WEIGHT_PER_SIGOP_PASSED{50};
 
+// Validation weight per OP_CHECKSHRINCS* check with a non-empty signature
+// (bip-checkshrincs, provisional). Every such check adds at least 551 witness
+// bytes, since a SHRINCS signature is at least 548 bytes and cannot be copied.
+inline constexpr int64_t VALIDATION_WEIGHT_SHRINCS{500};
+
+// Size of a SHRINCS public key in tapscript: a version byte, then the SHRINCS key (bip-checkshrincs).
+inline constexpr size_t SHRINCS_TAPSCRIPT_PUBKEY_SIZE{49};
+
+// In tapscript, OP_CHECKSHRINCS* never verify a public key of this size (bip-checkshrincs): an
+// empty signature fails the check as usual and any other fails the script.
+inline constexpr size_t DEAD_KEY_SIZE{2};
+
 // How much weight budget is added to the witness size (Tapscript only, see BIP 342).
 inline constexpr int64_t VALIDATION_WEIGHT_OFFSET{50};
 
@@ -214,6 +226,11 @@ enum opcodetype
 
     // Opcode added by BIP 342 (Tapscript)
     OP_CHECKSIGADD = 0xba,
+
+    // bip-checkshrincs (tapscript only), redefined from OP_SUCCESS210-212
+    OP_CHECKSHRINCS = 0xd2,
+    OP_CHECKSHRINCSVERIFY = 0xd3,
+    OP_CHECKSHRINCSADD = 0xd4,
 
     OP_INVALIDOPCODE = 0xff,
 };

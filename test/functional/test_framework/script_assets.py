@@ -14,7 +14,7 @@ from collections import OrderedDict
 import json
 
 # Consensus flags of a block where every deployment of this branch is active.
-FLAGS_ALL = "P2SH,DERSIG,CHECKLOCKTIMEVERIFY,CHECKSEQUENCEVERIFY,WITNESS,NULLDUMMY,TAPROOT,P2MR"
+FLAGS_ALL = "P2SH,DERSIG,CHECKLOCKTIMEVERIFY,CHECKSEQUENCEVERIFY,WITNESS,NULLDUMMY,TAPROOT,P2MR,CHECKSHRINCS"
 
 
 def flags_without(*names):
