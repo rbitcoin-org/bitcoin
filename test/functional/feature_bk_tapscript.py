@@ -31,7 +31,6 @@ from test_framework.messages import (
 )
 from test_framework.script import (
     CScript,
-    LEAF_VERSION_TAPSCRIPT,
     OP_2DUP,
     OP_CHECKSIG,
     OP_CHECKSIGADD,
@@ -39,6 +38,7 @@ from test_framework.script import (
     OP_DROP,
     OP_NOT,
     OP_NUMEQUAL,
+    OP_TRUE,
     SIGHASH_ALL,
     TaprootSignatureHash,
     taproot_construct,
@@ -60,6 +60,7 @@ ERR_SIG = "Invalid bk signature"
 ERR_PUBKEYTYPE = "Public key version reserved for soft-fork upgrades"
 ERR_WEIGHT = "Too much signature validation relative to witness weight"
 ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty top stack element"
+ERR_CHECKSIGVERIFY = "Script failed an OP_CHECKSIGVERIFY operation"
 
 
 class CurveCase:
@@ -91,6 +92,7 @@ class CurveCase:
                 ("reuse", CScript([pk] + [OP_2DUP, OP_CHECKSIGVERIFY] * REUSE + [OP_CHECKSIG])),
                 ("exact", self.padded(pad)),
                 ("short", self.padded(pad - 1)),
+                ("verify", CScript([pk, OP_CHECKSIGVERIFY, OP_TRUE])),
             ]
             self.tap = taproot_construct(internal, self.leaves)
             pad += EXACT * self.weight - self.budget("exact")
@@ -167,7 +169,7 @@ class BkTapscriptTest(BitcoinTestFramework):
 
     def test_curve(self, case):
         self.log.info(f"{case.C.name}: {case.L}-byte keys, key_version {case.key_version:#04x}")
-        utxos = iter(self.fund(case, 16))
+        utxos = iter(self.fund(case, 18))
         L = case.L
 
         def attempt(leaf, make_stack, err, msg):
@@ -196,6 +198,9 @@ class BkTapscriptTest(BitcoinTestFramework):
                 "2L + 2 byte signature")
         attempt("empty_ok", lambda tx, sp: [b""], None, "empty signature: false, no weight")
         attempt("empty_ok", lambda tx, sp: [b"\x01" * (2 * L)], ERR_SIG, "invalid non-empty signature fails the script")
+        attempt("verify", lambda tx, sp: [self.sign(case, tx, sp, "verify", 0)], None,
+                "OP_CHECKSIGVERIFY, valid signature: pushes nothing")
+        attempt("verify", lambda tx, sp: [b""], ERR_CHECKSIGVERIFY, "OP_CHECKSIGVERIFY, empty signature: fails, no weight")
         attempt("badkey", lambda tx, sp: [b""], None, "key that is not a point, empty signature")
         attempt("badkey", lambda tx, sp: [self.sign(case, tx, sp, "single", 0)], ERR_SIG,
                 "key that is not a point, non-empty signature")
