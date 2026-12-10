@@ -160,7 +160,7 @@ class CheckShrincsTest(BitcoinTestFramework):
         utxo = next(self.utxos)
         tx = CTransaction()
         tx.vin = [CTxIn(utxo[0])]
-        tx.vout = [CTxOut(utxo[1].nValue - FEE, CScript([b"\x01" * 20]))]
+        tx.vout = [CTxOut(utxo[1].nValue - FEE, self.wallet.get_output_script())]
         return tx, [utxo[1]]
 
     def control(self, leaf):
@@ -171,11 +171,14 @@ class CheckShrincsTest(BitcoinTestFramework):
         return TaprootSignatureHash(tx, spent, hash_type, 0, scriptpath=True, leaf_script=self.tap.leaves[leaf].script,
                                     codeseparator_pos=0xffffffff, key_version=key_version)
 
-    def attempt(self, leaf, make_stack, err, msg):
+    def attempt(self, leaf, make_stack, err, msg, *, relay_error=None):
         tx, spent = self.spend()
         tx.wit.vtxinwit = [CTxInWitness()]
         tx.wit.vtxinwit[0].scriptWitness.stack = make_stack(tx, spent) + [bytes(self.tap.leaves[leaf].script), self.control(leaf)]
         self.dump.add(tx, spent, 0, self.flags, f"checkshrincs/{leaf}: {msg}", err)
+        if relay_error is not None:
+            res = self.nodes[0].testmempoolaccept([tx.serialize().hex()])[0]
+            assert not res["allowed"] and relay_error in res["reject-reason"], res
         self.block_submit([tx], err, msg)
 
     def budget(self, leaf, stack):
@@ -317,8 +320,11 @@ class CheckShrincsTest(BitcoinTestFramework):
         self.log.info("Deployment inactive: the opcodes are OP_SUCCESSx, 49-byte keys an unknown type")
         self.restart_node(0, extra_args=["-vbparams=checkshrincs:-2:0"])
         self.flags = flags_without("CHECKSHRINCS")
-        self.attempt("single", lambda tx, sp: [b"\x01"], None, "OP_SUCCESS210 with a garbage signature")
-        self.attempt("checksig49_true", lambda tx, sp: [b"\x01"], None, "49-byte key with a garbage signature")
+        # Relay treats them as before the soft fork.
+        self.attempt("single", lambda tx, sp: [b"\x01"], None, "OP_SUCCESS210 with a garbage signature",
+                     relay_error="OP_SUCCESSx reserved for soft-fork upgrades")
+        self.attempt("checksig49_true", lambda tx, sp: [b"\x01"], None, "49-byte key with a garbage signature",
+                     relay_error="Public key version reserved for soft-fork upgrades")
         self.attempt("dup", lambda tx, sp: [big], None, "OP_SUCCESS210 in an unexecuted branch")
         self.dump.write()
 

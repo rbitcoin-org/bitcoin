@@ -117,11 +117,10 @@ class P2MRTest(BitcoinTestFramework):
         self.generate(node, 1)
         return iter(utxos)
 
-    @staticmethod
-    def spend(utxo):
+    def spend(self, utxo):
         tx = CTransaction()
         tx.vin = [CTxIn(utxo[0])]
-        tx.vout = [CTxOut(utxo[1].nValue - FEE, CScript([b"\x01" * 20]))]
+        tx.vout = [CTxOut(utxo[1].nValue - FEE, self.wallet.get_output_script())]
         return tx, [utxo[1]]
 
     @staticmethod
@@ -220,6 +219,20 @@ class P2MRTest(BitcoinTestFramework):
             tx.wit.vtxinwit[0].scriptWitness.stack = stack
             self.dump.add(tx, spent, 0, FLAGS_ALL, f"p2mr/short: {msg}", ERR_MISMATCH)
             self.block_submit([tx], ERR_MISMATCH, msg)
+
+        self.log.info("Relay: P2MR spends are standard only where P2MR is active")
+        utxos = self.fund(tree, 2)
+
+        def secp_spend():
+            tx, spent = self.spend(next(utxos))
+            tx.wit.vtxinwit = [CTxInWitness()]
+            tx.wit.vtxinwit[0].scriptWitness.stack = schnorr(tree, "secp")(tx, spent) + [bytes(tree.leaves["secp"][1]), tree.control("secp")]
+            return tx.serialize().hex()
+        res = self.nodes[0].testmempoolaccept([secp_spend()])[0]
+        assert res["allowed"], res
+        self.restart_node(0, extra_args=["-testactivationheight=p2mr@100000"])
+        res = self.nodes[0].testmempoolaccept([secp_spend()])[0]
+        assert not res["allowed"] and "Witness version reserved for soft-fork upgrades" in res["reject-reason"], res
         self.dump.write()
 
 

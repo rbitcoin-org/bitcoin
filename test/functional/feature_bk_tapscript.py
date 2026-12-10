@@ -57,6 +57,7 @@ EXACT = 3  # checks in the leaves that end with a budget of exactly 0 and -1
 ERR_SIZE = "Invalid bk signature size"
 ERR_HASHTYPE = "Invalid bk signature hash type"
 ERR_SIG = "Invalid bk signature"
+ERR_PUBKEYTYPE = "Public key version reserved for soft-fork upgrades"
 ERR_WEIGHT = "Too much signature validation relative to witness weight"
 ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty top stack element"
 
@@ -161,7 +162,7 @@ class BkTapscriptTest(BitcoinTestFramework):
     def spend(self, case, utxo):
         tx = CTransaction()
         tx.vin = [CTxIn(utxo[0])]
-        tx.vout = [CTxOut(utxo[1].nValue - FEE, CScript([b"\x01" * 20]))]
+        tx.vout = [CTxOut(utxo[1].nValue - FEE, self.wallet.get_output_script())]
         return tx, [utxo[1]]
 
     def test_curve(self, case):
@@ -219,6 +220,9 @@ class BkTapscriptTest(BitcoinTestFramework):
             tx, spent = self.spend(case, next(utxos))
             self.set_witness(case, tx, leaf, stack)
             self.dump.add(tx, spent, 0, flags_without("BKCURVES"), f"bk/inactive/{case.C.name}: {msg}", None)
+            # Relay treats the keys as unknown types, as before the soft fork.
+            res = self.nodes[0].testmempoolaccept([tx.serialize().hex()])[0]
+            assert not res["allowed"] and ERR_PUBKEYTYPE in res["reject-reason"], res
             self.block_submit([tx], None, f"{case.C.name}: {msg}")
 
     def fund_unchecked(self, case, count):
