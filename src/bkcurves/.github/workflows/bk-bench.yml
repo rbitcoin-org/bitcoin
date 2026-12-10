@@ -1,0 +1,50 @@
+# Builds, tests and benchmarks bk/ (bk383/bk511 Schnorr verification against
+# upstream BIP 340) on x86-64 Linux, ARM64 Linux and Apple Silicon macOS.
+# The results are in each job's summary and in the bench-* artifacts.
+# Shared runners are noisy: compare ratios within a job, not times across jobs.
+name: bk bench
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['bk/**', '.github/workflows/bk-bench.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.os }} ${{ matrix.cc }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, cc: gcc }
+          - { os: ubuntu-24.04-arm, cc: gcc }
+          - { os: ubuntu-24.04-arm, cc: clang }
+          - { os: macos-26, cc: clang }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bench (tests run first; timings print only if they pass)
+        working-directory: bk
+        env:
+          CC: ${{ matrix.cc }}
+          BENCH_OUT_NAME: bench-${{ matrix.os }}-${{ matrix.cc }}.txt
+        run: ./bench.sh
+      - name: Summary
+        if: always()
+        working-directory: bk
+        run: |
+          f=bench-${{ matrix.os }}-${{ matrix.cc }}.txt
+          if [ -f "$f" ]; then
+            { echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ matrix.os }}-${{ matrix.cc }}
+          path: bk/bench-*.txt
+          if-no-files-found: warn
