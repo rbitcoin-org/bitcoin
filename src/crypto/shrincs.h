@@ -16,6 +16,8 @@
  * path (FXMSS over WOTS+C) and a stateless fallback (an SLH-DSA variant),
  * both committed to by one 48-byte public key. This implements the draft at
  * https://github.com/SHRINCS/shrincs-bip, commit f6ec72bce4835a4b881a759c464c34c1aeb6d7a8.
+ * The SHRINCS BIP as submitted (bitcoin/bips#2407, version 0.2.0, commit
+ * 7bfbd444c4dd8b3899413509b4c0fec5a5c3a1de) keeps the same shrincs_verify.
  *
  * Only verification is implemented: nothing here handles secret data.
  */
