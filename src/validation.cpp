@@ -2313,6 +2313,7 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSEQUENCEVERIFY>(params, Consensus::DEPLOYMENT_CSV);
     flags |= add_pending_flag<SCRIPT_VERIFY_NULLDUMMY>(params, Consensus::DEPLOYMENT_SEGWIT);
     flags |= add_pending_flag<SCRIPT_VERIFY_BKCURVES>(params, Consensus::DEPLOYMENT_BKCURVES);
+    flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSHRINCS>(params, Consensus::DEPLOYMENT_CHECKSHRINCS);
     flags |= add_pending_flag<SCRIPT_VERIFY_P2MR>(params, Consensus::DEPLOYMENT_P2MR);
 
     return flags;
@@ -2366,6 +2367,11 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // bk383 and bk511 keys in tapscript (bip-bk-tapscript)
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_BKCURVES)) {
         flags |= SCRIPT_VERIFY_BKCURVES;
+    }
+
+    // OP_CHECKSHRINCS* and the large element rules (bip-checkshrincs)
+    if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_CHECKSHRINCS)) {
+        flags |= SCRIPT_VERIFY_CHECKSHRINCS;
     }
 
     // Note: flags returned from this function must also be included in

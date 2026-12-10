@@ -148,6 +148,10 @@ enum class script_verify_flag_name : uint8_t {
 
     // bk383 (48-byte) and bk511 (64-byte) keys in tapscript (bip-bk-tapscript)
     SCRIPT_VERIFY_BKCURVES,
+
+    // OP_CHECKSHRINCS* in tapscript, 49-byte keys failing in OP_CHECKSIG*, and the large
+    // element rules of scripts that contain OP_CHECKSHRINCS* (bip-checkshrincs)
+    SCRIPT_VERIFY_CHECKSHRINCS,
     // Pay-to-Merkle-Root validation (BIP 360): witness v2 outputs with a 32-byte
     // program, and the script leaf versions defined for them.
     SCRIPT_VERIFY_P2MR,
@@ -302,6 +306,12 @@ public:
         return false;
     }
 
+    /** Check a SHRINCS signature (bip-checkshrincs); pubkey is 49 bytes with version 0x00. */
+    virtual bool CheckShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const
+    {
+        return false;
+    }
+
     virtual bool CheckLockTime(const CScriptNum& nLockTime) const
     {
          return false;
@@ -342,6 +352,8 @@ protected:
     virtual bool VerifyECDSASignature(const std::vector<unsigned char>& vchSig, const CPubKey& vchPubKey, const uint256& sighash) const;
     virtual bool VerifySchnorrSignature(std::span<const unsigned char> sig, const XOnlyPubKey& pubkey, const uint256& sighash) const;
     virtual bool VerifyBkSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const;
+    /** Verify a SHRINCS signature without hash type over sighash, with a 48-byte SHRINCS key. */
+    virtual bool VerifyShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const;
 
 public:
     GenericTransactionSignatureChecker(const T* txToIn, unsigned int nInIn, const CAmount& amountIn, MissingDataBehavior mdb) : txTo(txToIn), m_mdb(mdb), nIn(nInIn), amount(amountIn), txdata(nullptr) {}
@@ -349,6 +361,7 @@ public:
     bool CheckECDSASignature(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CheckSchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckBkSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
+    bool CheckShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
@@ -377,6 +390,11 @@ public:
     bool CheckBkSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
     {
         return m_checker.CheckBkSignature(sig, pubkey, sigversion, execdata, serror);
+    }
+
+    bool CheckShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
+    {
+        return m_checker.CheckShrincsSignature(sig, pubkey, sigversion, execdata, serror);
     }
 
     bool CheckLockTime(const CScriptNum& nLockTime) const override

@@ -27,12 +27,15 @@ SignatureCache::SignatureCache(const size_t max_size_bytes)
     static constexpr unsigned char PADDING_ECDSA[32] = {'E'};
     static constexpr unsigned char PADDING_SCHNORR[32] = {'S'};
     static constexpr unsigned char PADDING_BK[32] = {'B'};
+    static constexpr unsigned char PADDING_SHRINCS[32] = {'H'};
     m_salted_hasher_ecdsa.Write(nonce.begin(), 32);
     m_salted_hasher_ecdsa.Write(PADDING_ECDSA, 32);
     m_salted_hasher_schnorr.Write(nonce.begin(), 32);
     m_salted_hasher_schnorr.Write(PADDING_SCHNORR, 32);
     m_salted_hasher_bk.Write(nonce.begin(), 32);
     m_salted_hasher_bk.Write(PADDING_BK, 32);
+    m_salted_hasher_shrincs.Write(nonce.begin(), 32);
+    m_salted_hasher_shrincs.Write(PADDING_SHRINCS, 32);
 
     const auto [num_elems, approx_size_bytes] = setValid.setup_bytes(max_size_bytes);
     LogInfo("Using %zu MiB out of %zu MiB requested for signature cache, able to store %zu elements",
@@ -55,6 +58,13 @@ void SignatureCache::ComputeEntryBk(uint256& entry, const uint256& hash, std::sp
 {
     // The key length (48 or 64) separates bk383 and bk511 entries.
     CSHA256 hasher = m_salted_hasher_bk;
+    hasher.Write(hash.begin(), 32).Write(pubkey.data(), pubkey.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
+}
+
+void SignatureCache::ComputeEntryShrincs(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const
+{
+    // The key is 48 bytes: the signature, of variable length, is last.
+    CSHA256 hasher = m_salted_hasher_shrincs;
     hasher.Write(hash.begin(), 32).Write(pubkey.data(), pubkey.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
 }
 
@@ -89,6 +99,16 @@ bool CachingTransactionSignatureChecker::VerifyBkSignature(std::span<const unsig
     m_signature_cache.ComputeEntryBk(entry, sighash, sig, pubkey);
     if (m_signature_cache.Get(entry, !store)) return true;
     if (!TransactionSignatureChecker::VerifyBkSignature(sig, pubkey, sighash)) return false;
+    if (store) m_signature_cache.Set(entry);
+    return true;
+}
+
+bool CachingTransactionSignatureChecker::VerifyShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    uint256 entry;
+    m_signature_cache.ComputeEntryShrincs(entry, sighash, sig, pubkey);
+    if (m_signature_cache.Get(entry, !store)) return true;
+    if (!TransactionSignatureChecker::VerifyShrincsSignature(sig, pubkey, sighash)) return false;
     if (store) m_signature_cache.Set(entry);
     return true;
 }

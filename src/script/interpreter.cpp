@@ -8,6 +8,7 @@
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
+#include <crypto/shrincs.h>
 #include <prevector.h>
 #include <pubkey.h>
 #include <script/bkcurves.h>
@@ -355,6 +356,12 @@ static bool EvalChecksigPreTapscript(const valtype& vchSig, const valtype& vchPu
     return true;
 }
 
+/** Whether an element is larger than MAX_SCRIPT_ELEMENT_SIZE. Only a tapscript that contains
+ *  OP_CHECKSHRINCS* can hold one, from its initial stack; no opcode may produce one
+ *  (bip-checkshrincs), so the copy opcodes fail on them. Every other opcode's output is
+ *  at most 520 bytes. A new opcode whose output can be large must fail the same way. */
+static bool IsLarge(const valtype& v) { return v.size() > MAX_SCRIPT_ELEMENT_SIZE; }
+
 static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
     assert(sigversion == SigVersion::TAPSCRIPT);
@@ -365,6 +372,10 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
      *    the script execution fails when using empty signature with invalid public key;
      *    the script execution fails when using non-empty invalid signature.
      */
+    // 49-byte keys, the size of a SHRINCS key in tapscript, fail whatever the signature (bip-checkshrincs).
+    if ((flags & SCRIPT_VERIFY_CHECKSHRINCS) && pubkey.size() == SHRINCS_TAPSCRIPT_PUBKEY_SIZE) {
+        return set_error(serror, SCRIPT_ERR_SHRINCS_KEY_IN_CHECKSIG);
+    }
     // bk383 (48-byte) and bk511 (64-byte) keys: bip-bk-tapscript.
     const bool bk_key{(flags & SCRIPT_VERIFY_BKCURVES) != 0 && (pubkey.size() == 48 || pubkey.size() == 64)};
     success = !sig.empty();
@@ -400,6 +411,28 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
     }
 
     return true;
+}
+
+/** Helper for OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY and OP_CHECKSHRINCSADD (bip-checkshrincs).
+ *
+ * A return value of false means the script fails entirely. When true is returned, the
+ * success variable indicates whether the signature check itself succeeded.
+ */
+static bool EvalCheckShrincs(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
+{
+    assert(sigversion == SigVersion::TAPSCRIPT);
+    if (pubkey.size() != SHRINCS_TAPSCRIPT_PUBKEY_SIZE) return set_error(serror, SCRIPT_ERR_SHRINCS_PUBKEY_SIZE);
+    success = !sig.empty();
+    if (!success) return true;
+    assert(execdata.m_validation_weight_left_init);
+    execdata.m_validation_weight_left -= VALIDATION_WEIGHT_SHRINCS;
+    if (execdata.m_validation_weight_left < 0) return set_error(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
+    if (pubkey[0] != 0x00) {
+        // Unknown SHRINCS version: an upgrade hook, as unknown key types in OP_CHECKSIG*.
+        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE) return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE);
+        return true;
+    }
+    return checker.CheckShrincsSignature(sig, pubkey, sigversion, execdata, serror);
 }
 
 /** Helper for OP_CHECKSIG, OP_CHECKSIGVERIFY, and (in Tapscript) OP_CHECKSIGADD.
@@ -723,6 +756,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch1 = stacktop(-2);
                     valtype vch2 = stacktop(-1);
+                    if (IsLarge(vch1) || IsLarge(vch2)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                 }
@@ -736,6 +770,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     valtype vch1 = stacktop(-3);
                     valtype vch2 = stacktop(-2);
                     valtype vch3 = stacktop(-1);
+                    if (IsLarge(vch1) || IsLarge(vch2) || IsLarge(vch3)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                     stack.push_back(vch3);
@@ -749,6 +784,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch1 = stacktop(-4);
                     valtype vch2 = stacktop(-3);
+                    if (IsLarge(vch1) || IsLarge(vch2)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                 }
@@ -783,8 +819,10 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
-                    if (CastToBool(vch))
+                    if (CastToBool(vch)) {
+                        if (IsLarge(vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                         stack.push_back(vch);
+                    }
                 }
                 break;
 
@@ -811,6 +849,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
+                    if (IsLarge(vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch);
                 }
                 break;
@@ -830,6 +869,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-2);
+                    if (IsLarge(vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch);
                 }
                 break;
@@ -846,8 +886,12 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (n < 0 || n >= (int)stack.size())
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-n-1);
-                    if (opcode == OP_ROLL)
+                    if (opcode == OP_ROLL) {
+                        // A move, not a copy: it may move a large element.
                         stack.erase(stack.end()-n-1);
+                    } else if (IsLarge(vch)) {
+                        return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
+                    }
                     stack.push_back(vch);
                 }
                 break;
@@ -879,6 +923,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
+                    if (IsLarge(vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.insert(stack.end()-2, vch);
                 }
                 break;
@@ -1109,6 +1154,45 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
 
                     bool success = true;
                     if (!EvalChecksig(sig, pubkey, pbegincodehash, pend, execdata, flags, checker, sigversion, serror, success)) return false;
+                    popstack(stack);
+                    popstack(stack);
+                    popstack(stack);
+                    stack.push_back((num + (success ? 1 : 0)).getvch());
+                }
+                break;
+
+                case OP_CHECKSHRINCS:
+                case OP_CHECKSHRINCSVERIFY:
+                {
+                    // Reached only in tapscript with SCRIPT_VERIFY_CHECKSHRINCS: there they are
+                    // OP_SUCCESSx otherwise, and elsewhere they are invalid opcodes.
+                    if (sigversion != SigVersion::TAPSCRIPT || !(flags & SCRIPT_VERIFY_CHECKSHRINCS)) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+
+                    // (sig pubkey -- bool)
+                    if (stack.size() < 2) return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+
+                    bool success = true;
+                    if (!EvalCheckShrincs(stacktop(-2), stacktop(-1), execdata, flags, checker, sigversion, serror, success)) return false;
+                    popstack(stack);
+                    popstack(stack);
+                    if (opcode == OP_CHECKSHRINCSVERIFY) {
+                        if (!success) return set_error(serror, SCRIPT_ERR_CHECKSHRINCSVERIFY);
+                    } else {
+                        stack.push_back(success ? vchTrue : vchFalse);
+                    }
+                }
+                break;
+
+                case OP_CHECKSHRINCSADD:
+                {
+                    if (sigversion != SigVersion::TAPSCRIPT || !(flags & SCRIPT_VERIFY_CHECKSHRINCS)) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+
+                    // (sig num pubkey -- num)
+                    if (stack.size() < 3) return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+
+                    const CScriptNum num(stacktop(-2), fRequireMinimal);
+                    bool success = true;
+                    if (!EvalCheckShrincs(stacktop(-3), stacktop(-1), execdata, flags, checker, sigversion, serror, success)) return false;
                     popstack(stack);
                     popstack(stack);
                     popstack(stack);
@@ -1715,6 +1799,21 @@ bool GenericTransactionSignatureChecker<T>::VerifyBkSignature(std::span<const un
 }
 
 template <class T>
+bool GenericTransactionSignatureChecker<T>::VerifyShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    static constexpr unsigned char CONTEXT[]{'b', 'i', 't', 'c', 'o', 'i', 'n', '/', 't', 'a', 'p', 's', 'c', 'r', 'i', 'p', 't'};
+    return shrincs::Verify(sighash, sig, CONTEXT, pubkey);
+}
+
+/** The length of a SHRINCS signature without hash type, given its first (indicator) byte. */
+static size_t ShrincsSignatureSize(uint8_t indicator)
+{
+    if (indicator == 255) return shrincs::STATELESS_SIGNATURE_SIZE;
+    const size_t depth{size_t{255} - indicator};
+    return 1 + 16 + (std::min<size_t>(depth, 64) + 7) / 8 + 2 + 512 + 16 * depth;
+}
+
+template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckECDSASignature(const std::vector<unsigned char>& vchSigIn, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const
 {
     CPubKey pubkey(vchPubKey);
@@ -1788,6 +1887,31 @@ bool GenericTransactionSignatureChecker<T>::CheckBkSignature(std::span<const uns
         return set_error(serror, SCRIPT_ERR_BK_SIG_HASHTYPE);
     }
     if (!VerifyBkSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_BK_SIG);
+    return true;
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    assert(sigversion == SigVersion::TAPSCRIPT);
+    // The caller enforces the key size and version, and skips empty signatures.
+    assert(pubkey.size() == SHRINCS_TAPSCRIPT_PUBKEY_SIZE && pubkey[0] == 0x00);
+    assert(!sig.empty());
+    // The indicator byte fixes the signature length, so one more byte is the hash type.
+    const size_t len{ShrincsSignatureSize(sig[0])};
+    if (sig.size() != len && sig.size() != len + 1) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG_SIZE);
+
+    uint8_t hashtype = SIGHASH_DEFAULT;
+    if (sig.size() == len + 1) {
+        hashtype = SpanPopBack(sig);
+        if (hashtype == SIGHASH_DEFAULT) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG_HASHTYPE);
+    }
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb, /*key_version=*/0x03)) {
+        return set_error(serror, SCRIPT_ERR_SHRINCS_SIG_HASHTYPE);
+    }
+    if (!VerifyShrincsSignature(sig, pubkey.subspan(1), sighash)) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
     return true;
 }
 
@@ -1883,6 +2007,9 @@ template class GenericTransactionSignatureChecker<CMutableTransaction>;
  *  (stack) as its initial stack. */
 static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec_script, script_verify_flags flags, SigVersion sigversion, const BaseSignatureChecker& checker, ScriptExecutionData& execdata, ScriptError* serror)
 {
+    // Whether the tapscript contains OP_CHECKSHRINCS*, anywhere: its initial stack may then
+    // hold elements larger than MAX_SCRIPT_ELEMENT_SIZE (bip-checkshrincs).
+    bool large_elements{false};
     if (sigversion == SigVersion::TAPSCRIPT) {
         // OP_SUCCESSx processing overrides everything, including stack element size limits
         CScript::const_iterator pc = exec_script.begin();
@@ -1893,6 +2020,10 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
                 return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
             }
             // New opcodes will be listed here. May use a different sigversion to modify existing opcodes.
+            if ((flags & SCRIPT_VERIFY_CHECKSHRINCS) && (opcode == OP_CHECKSHRINCS || opcode == OP_CHECKSHRINCSVERIFY || opcode == OP_CHECKSHRINCSADD)) {
+                large_elements = true;
+                continue;
+            }
             if (IsOpSuccess(opcode)) {
                 if (flags & SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS) {
                     return set_error(serror, SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
@@ -1906,8 +2037,10 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
     }
 
     // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE in witness stack
-    for (const valtype& elem : stack) {
-        if (elem.size() > MAX_SCRIPT_ELEMENT_SIZE) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+    if (!large_elements) {
+        for (const valtype& elem : stack) {
+            if (elem.size() > MAX_SCRIPT_ELEMENT_SIZE) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+        }
     }
 
     // Run the script interpreter.
@@ -1915,6 +2048,8 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
 
     // Scripts inside witness implicitly require cleanstack behaviour
     if (stack.size() != 1) return set_error(serror, SCRIPT_ERR_CLEANSTACK);
+    // A large element is only ever an opcode's input, never the result.
+    if (IsLarge(stack.back())) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
     if (!CastToBool(stack.back())) return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
     return true;
 }
@@ -2307,6 +2442,7 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),
         FLAG_NAME(P2MR),
         FLAG_NAME(BKCURVES),
+        FLAG_NAME(CHECKSHRINCS),
     };
 #undef FLAG_NAME
     return g_names_to_enum;
