@@ -57,6 +57,7 @@ ERR_SIZE = "Invalid bk signature size"
 ERR_HASHTYPE = "Invalid bk signature hash type"
 ERR_SIG = "Invalid bk signature"
 ERR_WEIGHT = "Too much signature validation relative to witness weight"
+ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty top stack element"
 
 
 class CurveCase:
@@ -160,7 +161,7 @@ class BkTapscriptTest(BitcoinTestFramework):
 
     def test_curve(self, case):
         self.log.info(f"{case.C.name}: {case.L}-byte keys, key_version {case.key_version:#04x}")
-        utxos = iter(self.fund(case, 15))
+        utxos = iter(self.fund(case, 16))
         L = case.L
 
         def attempt(leaf, make_stack, err, msg):
@@ -193,6 +194,8 @@ class BkTapscriptTest(BitcoinTestFramework):
                 "key that is not a point, non-empty signature")
         attempt("nofn", lambda tx, sp: [self.sign(case, tx, sp, "nofn", i) for i in reversed(range(NOFN))], None,
                 f"{NOFN}-of-{NOFN} fits the budget at weight {(2 * L + 1) + (L + 2)}")
+        attempt("nofn", lambda tx, sp: [b""] + [self.sign(case, tx, sp, "nofn", i) for i in reversed(range(NOFN - 1))],
+                ERR_EVAL_FALSE, "OP_CHECKSIGADD with an empty signature adds 0")
         attempt("reuse", lambda tx, sp: [self.sign(case, tx, sp, "reuse", 0)], ERR_WEIGHT,
                 f"one key checked {REUSE + 1} times exhausts the budget")
         attempt("exact", lambda tx, sp: [self.sign(case, tx, sp, "exact", 0)], None,
