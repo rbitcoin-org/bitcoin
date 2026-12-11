@@ -32,7 +32,8 @@ enum BuriedDeployment : int16_t {
     // SCRIPT_VERIFY_WITNESS is enforced from genesis, but the check for downloading
     // missing witness data is not. BIP 147 also relies on hardcoded activation height.
     DEPLOYMENT_SEGWIT,
-    // Pay-to-Merkle-Root outputs (BIP 360) and the script leaf versions defined for them.
+    // Pay-to-Merkle-Root outputs (BIP 360) and the script leaf versions defined for them, with
+    // OP_CHECKSHRINCS* and large stack elements in tapscript (bip-checkshrincs): one activation.
     DEPLOYMENT_P2MR,
 };
 constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_P2MR; }

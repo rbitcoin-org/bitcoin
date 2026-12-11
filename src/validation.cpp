@@ -1130,7 +1130,7 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     // to the mempool: spends that use them are non-standard, as before the soft fork.
     const CBlockIndex* tip{m_active_chainstate.m_chain.Tip()};
     const ChainstateManager& chainman{m_active_chainstate.m_chainman};
-    if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_P2MR)) scriptVerifyFlags &= ~SCRIPT_VERIFY_P2MR;
+    if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_P2MR)) scriptVerifyFlags &= ~(SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS);
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -2318,6 +2318,7 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSEQUENCEVERIFY>(params, Consensus::DEPLOYMENT_CSV);
     flags |= add_pending_flag<SCRIPT_VERIFY_NULLDUMMY>(params, Consensus::DEPLOYMENT_SEGWIT);
     flags |= add_pending_flag<SCRIPT_VERIFY_P2MR>(params, Consensus::DEPLOYMENT_P2MR);
+    flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSHRINCS>(params, Consensus::DEPLOYMENT_P2MR);
 
     return flags;
 }
@@ -2362,9 +2363,10 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
 
-    // Enforce Pay-to-Merkle-Root (BIP 360)
+    // Pay-to-Merkle-Root (BIP 360) with OP_CHECKSHRINCS* and the large element rules
+    // (bip-checkshrincs): one deployment
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_P2MR)) {
-        flags |= SCRIPT_VERIFY_P2MR;
+        flags |= SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS;
     }
 
     // Note: flags returned from this function must also be included in

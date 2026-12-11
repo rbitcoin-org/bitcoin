@@ -101,6 +101,16 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid Schnorr signature size";
         case SCRIPT_ERR_SCHNORR_SIG_HASHTYPE:
             return "Invalid Schnorr signature hash type";
+        case SCRIPT_ERR_SHRINCS_SIG_SIZE:
+            return "Invalid SHRINCS signature size";
+        case SCRIPT_ERR_SHRINCS_SIG_HASHTYPE:
+            return "Invalid SHRINCS signature hash type";
+        case SCRIPT_ERR_SHRINCS_SIG:
+            return "Invalid SHRINCS signature";
+        case SCRIPT_ERR_CHECKSHRINCSVERIFY:
+            return "Script failed an OP_CHECKSHRINCSVERIFY operation";
+        case SCRIPT_ERR_LARGE_ELEMENT:
+            return "Stack element over 520 bytes produced or left as the result";
         case SCRIPT_ERR_SCHNORR_SIG:
             return "Invalid Schnorr signature";
         case SCRIPT_ERR_TAPROOT_WRONG_CONTROL_SIZE:
