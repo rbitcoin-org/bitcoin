@@ -8,13 +8,15 @@ A P2MR output is a witness v2 program of 32 bytes, the root of a script tree.
 It is spent like a Taproot script path whose control block has no internal
 key. Leaves of version 0xc0 run as BIP 342 tapscript, at every depth of the
 tree, including a tree of a single leaf; other leaf versions succeed.
-OP_CHECKSHRINCS (bip-checkshrincs) works in P2MR as it does in Taproot.
+OP_CHECKSHRINCS (bip-checkshrincs) and the tapscript keys of bip-bk-tapscript
+work in P2MR as they do in Taproot.
 
 Spends go in blocks: relay policy does not concern this test.
 """
 
 import hashlib
 
+from test_framework import bk
 from test_framework.blocktools import (
     add_witness_commitment,
     create_block,
@@ -40,9 +42,11 @@ from test_framework.script import (
     CScript,
     LEAF_VERSION_TAPSCRIPT,
     OP_2,
+    OP_2DUP,
     OP_CHECKSIG,
     OP_CHECKSIGADD,
     OP_CHECKSHRINCS,
+    OP_CHECKSIGVERIFY,
     OP_DROP,
     OP_FALSE,
     OP_NUMEQUAL,
@@ -58,9 +62,11 @@ AMOUNT = 100_000
 FEE = 10_000
 
 ERR_SIG = "Invalid Schnorr signature"
+ERR_BK_SIG = "Invalid bk signature"
 ERR_MISMATCH = "Witness program hash mismatch"
 ERR_CONTROL_SIZE = "Invalid Taproot control block size"
 ERR_CONTROL_BIT = "The lowest bit of the first byte of a P2MR control block must be set"
+ERR_WEIGHT = "Too much signature validation relative to witness weight"
 ERR_SHRINCS_SIG = "Invalid SHRINCS signature"
 ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty top stack element"
 ERR_PUSH_SIZE = "Push value size limit exceeded"
@@ -70,6 +76,7 @@ ERR_CLEANSTACK = "Stack size must be exactly one after execution"
 # The deployments, besides P2MR, whose rules a leaf's spends use.
 REQUIRES = {
     "shrincs": {"CHECKSHRINCS"}, "shrincs2": {"CHECKSHRINCS"},
+    "bk383": {"BKCURVES"}, "reuse": {"BKCURVES"}, "bkleaf": {"BKCURVES"},
 }
 
 
@@ -214,6 +221,7 @@ class P2MRTest(BitcoinTestFramework):
         self.attempt(utxos, single, "leaf", lambda tx, sp: [b"\x01" * 64, b""], ERR_SIG, "invalid signature")
 
         self.shrincs_keys()
+        self.bk_keys(sk, pk)
 
         self.log.info("Tapscript's consensus limits apply unchanged, as in a Taproot script path")
         utxos = self.fund(tree, 4)
@@ -284,6 +292,37 @@ class P2MRTest(BitcoinTestFramework):
         def both(tx, sp):
             return [sign_schnorr(sk, self.sighash(tx, sp, tree, "shrincs2"), bytes(32))] + shrincs_sig(tree, "shrincs2", 1)(tx, sp)
         self.attempt(utxos, tree, "shrincs2", both, None, "2-of-2 of SHRINCS and secp256k1 keys")
+
+    def bk_keys(self, sk, pk):
+        """bk383 keys (bip-bk-tapscript) in P2MR leaves, as in Taproot script paths."""
+        bk_sk = (7).to_bytes(bk.BK383.size, "big")
+        bk_pk = bk.pubkey_gen(bk.BK383, bk_sk)
+
+        def bk383(tree, name):
+            return lambda tx, sp: [bk.sign(bk.BK383, self.sighash(tx, sp, tree, name, key_version=0x01), bk_sk, bytes(32))]
+
+        self.log.info("bk383 keys run in P2MR leaves")
+        tree = Tree([("bk383", CScript([bk_pk, OP_CHECKSIG])),
+                     ("reuse", CScript([bk_pk] + [OP_2DUP, OP_CHECKSIGVERIFY] * 3 + [OP_CHECKSIG]))])
+        utxos = self.fund(tree, 4)
+        self.attempt(utxos, tree, "bk383", bk383(tree, "bk383"), None, "bk383 key, valid signature")
+        self.attempt(utxos, tree, "bk383", lambda tx, sp: [b"\x01" * 96], ERR_BK_SIG, "bk383 key, invalid signature")
+        self.attempt(utxos, tree, "reuse", bk383(tree, "reuse"), ERR_WEIGHT, "four bk383 checks exhaust the budget")
+        self.log.info("Relay: P2MR has Taproot's tapscript stack item limit of 80 bytes, so a bk383 signature is nonstandard")
+        tx, spent = self.spend(next(utxos))
+        tx.wit.vtxinwit = [CTxInWitness()]
+        tx.wit.vtxinwit[0].scriptWitness.stack = bk383(tree, "bk383")(tx, spent) + [bytes(tree.leaves["bk383"][1]), tree.control("bk383")]
+        assert_equal(self.nodes[0].testmempoolaccept([tx.serialize().hex()])[0]["reject-reason"], "bad-witness-nonstandard")
+
+        nofn = [bk_pk, OP_CHECKSIG, pk, OP_CHECKSIGADD, OP_2, OP_NUMEQUAL]
+        single = Tree([("bkleaf", CScript(nofn))])
+        utxos = self.fund(single, 1)
+
+        def both(tx, sp):
+            msg_secp = self.sighash(tx, sp, single, "bkleaf")
+            msg_bk = self.sighash(tx, sp, single, "bkleaf", key_version=0x01)
+            return [sign_schnorr(sk, msg_secp, bytes(32)), bk.sign(bk.BK383, msg_bk, bk_sk, bytes(32))]
+        self.attempt(utxos, single, "bkleaf", both, None, "2-of-2 of bk383 and secp256k1 keys in a single leaf")
 
 
 if __name__ == '__main__':

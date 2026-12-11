@@ -11,6 +11,7 @@
 #include <crypto/shrincs.h>
 #include <prevector.h>
 #include <pubkey.h>
+#include <script/bkcurves.h>
 #include <script/script.h>
 #include <serialize.h>
 #include <span.h>
@@ -368,12 +369,15 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
      *    the script execution fails when using empty signature with invalid public key;
      *    the script execution fails when using non-empty invalid signature.
      */
+    // bk383 (48-byte) and bk511 (64-byte) keys: bip-bk-tapscript.
+    const bool bk_key{(flags & SCRIPT_VERIFY_BKCURVES) != 0 && (pubkey.size() == 48 || pubkey.size() == 64)};
     success = !sig.empty();
     if (success) {
         // Implement the sigops/witnesssize ratio test.
         // Passing with an upgradable public key version is also counted.
         assert(execdata.m_validation_weight_left_init);
-        execdata.m_validation_weight_left -= VALIDATION_WEIGHT_PER_SIGOP_PASSED;
+        execdata.m_validation_weight_left -= !bk_key ? VALIDATION_WEIGHT_PER_SIGOP_PASSED :
+                                             pubkey.size() == 48 ? VALIDATION_WEIGHT_BK383 : VALIDATION_WEIGHT_BK511;
         if (execdata.m_validation_weight_left < 0) {
             return set_error(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
         }
@@ -382,6 +386,10 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
         return set_error(serror, SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY);
     } else if (pubkey.size() == 32) {
         if (success && !checker.CheckSchnorrSignature(sig, pubkey, sigversion, execdata, serror)) {
+            return false; // serror is set
+        }
+    } else if (bk_key) {
+        if (success && !checker.CheckBkSignature(sig, pubkey, sigversion, execdata, serror)) {
             return false; // serror is set
         }
     } else {
@@ -1581,7 +1589,8 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         break;
     case SigVersion::TAPSCRIPT:
         ext_flag = 1;
-        // key_version is 0 for 32-byte keys, and 0x03 for SHRINCS keys (bip-checkshrincs).
+        // key_version is 0 for 32-byte keys, 0x01 / 0x02 for bk383 / bk511 keys
+        // (bip-bk-tapscript), and 0x03 for SHRINCS keys (bip-checkshrincs).
         break;
     default:
         assert(false);
@@ -1784,6 +1793,12 @@ bool GenericTransactionSignatureChecker<T>::VerifySchnorrSignature(std::span<con
 }
 
 template <class T>
+bool GenericTransactionSignatureChecker<T>::VerifyBkSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    return BkVerify(sig, pubkey, sighash);
+}
+
+template <class T>
 bool GenericTransactionSignatureChecker<T>::VerifyShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
 {
     static constexpr unsigned char CONTEXT[]{'b', 'i', 't', 'c', 'o', 'i', 'n', '/', 't', 'a', 'p', 's', 'c', 'r', 'i', 'p', 't'};
@@ -1840,6 +1855,30 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(std::span<cons
         return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
     }
     if (!VerifySchnorrSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_SCHNORR_SIG);
+    return true;
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckBkSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    assert(sigversion == SigVersion::TAPSCRIPT);
+    // The caller enforces the key sizes and, as for Schnorr, skips empty signatures.
+    assert(pubkey.size() == 48 || pubkey.size() == 64);
+    const size_t len{2 * pubkey.size()};
+    if (sig.size() != len && sig.size() != len + 1) return set_error(serror, SCRIPT_ERR_BK_SIG_SIZE);
+
+    uint8_t hashtype = SIGHASH_DEFAULT;
+    if (sig.size() == len + 1) {
+        hashtype = SpanPopBack(sig);
+        if (hashtype == SIGHASH_DEFAULT) return set_error(serror, SCRIPT_ERR_BK_SIG_HASHTYPE);
+    }
+    const uint8_t key_version{pubkey.size() == 48 ? uint8_t{0x01} : uint8_t{0x02}};
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb, key_version)) {
+        return set_error(serror, SCRIPT_ERR_BK_SIG_HASHTYPE);
+    }
+    if (!VerifyBkSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_BK_SIG);
     return true;
 }
 
@@ -2392,6 +2431,7 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),
         FLAG_NAME(P2MR),
         FLAG_NAME(CHECKSHRINCS),
+        FLAG_NAME(BKCURVES),
     };
 #undef FLAG_NAME
     return g_names_to_enum;

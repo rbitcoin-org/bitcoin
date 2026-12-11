@@ -1131,6 +1131,7 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     const CBlockIndex* tip{m_active_chainstate.m_chain.Tip()};
     const ChainstateManager& chainman{m_active_chainstate.m_chainman};
     if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_P2MR)) scriptVerifyFlags &= ~(SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS);
+    if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_BKCURVES)) scriptVerifyFlags &= ~SCRIPT_VERIFY_BKCURVES;
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -2319,6 +2320,7 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_NULLDUMMY>(params, Consensus::DEPLOYMENT_SEGWIT);
     flags |= add_pending_flag<SCRIPT_VERIFY_P2MR>(params, Consensus::DEPLOYMENT_P2MR);
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSHRINCS>(params, Consensus::DEPLOYMENT_P2MR);
+    flags |= add_pending_flag<SCRIPT_VERIFY_BKCURVES>(params, Consensus::DEPLOYMENT_BKCURVES);
 
     return flags;
 }
@@ -2367,6 +2369,11 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // (bip-checkshrincs): one deployment
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_P2MR)) {
         flags |= SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS;
+    }
+
+    // bk383 and bk511 keys in tapscript (bip-bk-tapscript)
+    if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_BKCURVES)) {
+        flags |= SCRIPT_VERIFY_BKCURVES;
     }
 
     // Note: flags returned from this function must also be included in

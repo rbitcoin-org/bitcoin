@@ -26,11 +26,14 @@ SignatureCache::SignatureCache(const size_t max_size_bytes)
     // 'S' for Schnorr (followed by 0 bytes).
     static constexpr unsigned char PADDING_ECDSA[32] = {'E'};
     static constexpr unsigned char PADDING_SCHNORR[32] = {'S'};
+    static constexpr unsigned char PADDING_BK[32] = {'B'};
     static constexpr unsigned char PADDING_SHRINCS[32] = {'H'};
     m_salted_hasher_ecdsa.Write(nonce.begin(), 32);
     m_salted_hasher_ecdsa.Write(PADDING_ECDSA, 32);
     m_salted_hasher_schnorr.Write(nonce.begin(), 32);
     m_salted_hasher_schnorr.Write(PADDING_SCHNORR, 32);
+    m_salted_hasher_bk.Write(nonce.begin(), 32);
+    m_salted_hasher_bk.Write(PADDING_BK, 32);
     m_salted_hasher_shrincs.Write(nonce.begin(), 32);
     m_salted_hasher_shrincs.Write(PADDING_SHRINCS, 32);
 
@@ -48,6 +51,13 @@ void SignatureCache::ComputeEntryECDSA(uint256& entry, const uint256& hash, cons
 void SignatureCache::ComputeEntrySchnorr(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, const XOnlyPubKey& pubkey) const
 {
     CSHA256 hasher = m_salted_hasher_schnorr;
+    hasher.Write(hash.begin(), 32).Write(pubkey.data(), pubkey.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
+}
+
+void SignatureCache::ComputeEntryBk(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const
+{
+    // The key length (48 or 64) separates bk383 and bk511 entries.
+    CSHA256 hasher = m_salted_hasher_bk;
     hasher.Write(hash.begin(), 32).Write(pubkey.data(), pubkey.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
 }
 
@@ -80,6 +90,16 @@ bool CachingTransactionSignatureChecker::VerifyECDSASignature(const std::vector<
         return false;
     if (store)
         m_signature_cache.Set(entry);
+    return true;
+}
+
+bool CachingTransactionSignatureChecker::VerifyBkSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    uint256 entry;
+    m_signature_cache.ComputeEntryBk(entry, sighash, sig, pubkey);
+    if (m_signature_cache.Get(entry, !store)) return true;
+    if (!TransactionSignatureChecker::VerifyBkSignature(sig, pubkey, sighash)) return false;
+    if (store) m_signature_cache.Set(entry);
     return true;
 }
 
