@@ -2363,7 +2363,7 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
 
-    // Pay-to-Merkle-Root (BIP 360) with OP_CHECKSHRINCS* and the large element rules
+    // Pay-to-Merkle-Root (BIP 360) with OP_CHECKSHRINCS* and their 6000-byte element limit
     // (bip-checkshrincs): one deployment
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_P2MR)) {
         flags |= SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS;

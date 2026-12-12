@@ -355,11 +355,8 @@ static bool EvalChecksigPreTapscript(const valtype& vchSig, const valtype& vchPu
     return true;
 }
 
-/** Whether an element is larger than MAX_SCRIPT_ELEMENT_SIZE. Only a tapscript that contains
- *  OP_CHECKSHRINCS* can hold one, from its initial stack; no opcode may produce one
- *  (bip-checkshrincs), so the copy opcodes fail on them. Every other opcode's output is
- *  at most 520 bytes. A new opcode whose output can be large must fail the same way. */
-static bool IsLarge(const valtype& v) { return v.size() > MAX_SCRIPT_ELEMENT_SIZE; }
+//! The largest SHRINCS signature, with its hash type, fits in a stack element (bip-checkshrincs).
+static_assert(shrincs::SIGNATURE_SIZE_MAX + 1 <= MAX_SHRINCS_SCRIPT_ELEMENT_SIZE);
 
 static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
@@ -501,7 +498,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
             //
             if (!script.GetOp(pc, opcode, vchPushValue))
                 return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
-            if (vchPushValue.size() > MAX_SCRIPT_ELEMENT_SIZE)
+            if (vchPushValue.size() > execdata.m_max_element_size)
                 return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
 
             if (sigversion == SigVersion::BASE || sigversion == SigVersion::WITNESS_V0) {
@@ -762,7 +759,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch1 = stacktop(-2);
                     valtype vch2 = stacktop(-1);
-                    if (IsLarge(vch1) || IsLarge(vch2)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                 }
@@ -776,7 +772,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     valtype vch1 = stacktop(-3);
                     valtype vch2 = stacktop(-2);
                     valtype vch3 = stacktop(-1);
-                    if (IsLarge(vch1) || IsLarge(vch2) || IsLarge(vch3)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                     stack.push_back(vch3);
@@ -790,7 +785,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch1 = stacktop(-4);
                     valtype vch2 = stacktop(-3);
-                    if (IsLarge(vch1) || IsLarge(vch2)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                 }
@@ -825,10 +819,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
-                    if (CastToBool(vch)) {
-                        if (IsLarge(vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
+                    if (CastToBool(vch))
                         stack.push_back(vch);
-                    }
                 }
                 break;
 
@@ -855,7 +847,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
-                    if (IsLarge(vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch);
                 }
                 break;
@@ -875,7 +866,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-2);
-                    if (IsLarge(vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch);
                 }
                 break;
@@ -892,12 +882,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (n < 0 || n >= (int)stack.size())
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-n-1);
-                    if (opcode == OP_ROLL) {
-                        // A move, not a copy: it may move a large element.
+                    if (opcode == OP_ROLL)
                         stack.erase(stack.end()-n-1);
-                    } else if (IsLarge(vch)) {
-                        return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
-                    }
                     stack.push_back(vch);
                 }
                 break;
@@ -929,7 +915,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
-                    if (IsLarge(vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.insert(stack.end()-2, vch);
                 }
                 break;
@@ -1975,9 +1960,9 @@ template class GenericTransactionSignatureChecker<CMutableTransaction>;
  *  (stack) as its initial stack. */
 static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec_script, script_verify_flags flags, SigVersion sigversion, const BaseSignatureChecker& checker, ScriptExecutionData& execdata, ScriptError* serror)
 {
-    // Whether the tapscript contains OP_CHECKSHRINCS*, anywhere: its initial stack may then
-    // hold elements larger than MAX_SCRIPT_ELEMENT_SIZE (bip-checkshrincs).
-    bool large_elements{false};
+    // A tapscript that contains OP_CHECKSHRINCS*, anywhere, may hold and push elements of up to
+    // MAX_SHRINCS_SCRIPT_ELEMENT_SIZE bytes (bip-checkshrincs); every other script, 520.
+    execdata.m_max_element_size = MAX_SCRIPT_ELEMENT_SIZE;
     if (sigversion == SigVersion::TAPSCRIPT) {
         // OP_SUCCESSx processing overrides everything, including stack element size limits
         CScript::const_iterator pc = exec_script.begin();
@@ -1989,7 +1974,7 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
             }
             // New opcodes will be listed here. May use a different sigversion to modify existing opcodes.
             if ((flags & SCRIPT_VERIFY_CHECKSHRINCS) && (opcode == OP_CHECKSHRINCS || opcode == OP_CHECKSHRINCSVERIFY || opcode == OP_CHECKSHRINCSADD)) {
-                large_elements = true;
+                execdata.m_max_element_size = MAX_SHRINCS_SCRIPT_ELEMENT_SIZE;
                 continue;
             }
             if (IsOpSuccess(opcode)) {
@@ -2005,10 +1990,9 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
     }
 
     // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE in witness stack
-    if (!large_elements) {
-        for (const valtype& elem : stack) {
-            if (elem.size() > MAX_SCRIPT_ELEMENT_SIZE) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
-        }
+    // (MAX_SHRINCS_SCRIPT_ELEMENT_SIZE in a tapscript with OP_CHECKSHRINCS*)
+    for (const valtype& elem : stack) {
+        if (elem.size() > execdata.m_max_element_size) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
     }
 
     // Run the script interpreter.
@@ -2016,8 +2000,6 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
 
     // Scripts inside witness implicitly require cleanstack behaviour
     if (stack.size() != 1) return set_error(serror, SCRIPT_ERR_CLEANSTACK);
-    // A large element is only ever an opcode's input, never the result.
-    if (IsLarge(stack.back())) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
     if (!CastToBool(stack.back())) return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
     return true;
 }

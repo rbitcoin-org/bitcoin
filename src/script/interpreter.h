@@ -150,7 +150,7 @@ enum class script_verify_flag_name : uint8_t {
     // program, and the script leaf versions defined for them.
     SCRIPT_VERIFY_P2MR,
 
-    // OP_CHECKSHRINCS* in tapscript, and the large element rules of scripts that contain
+    // OP_CHECKSHRINCS* in tapscript, and the 6000-byte element limit of scripts that contain
     // them (bip-checkshrincs)
     SCRIPT_VERIFY_CHECKSHRINCS,
 
@@ -232,6 +232,10 @@ struct ScriptExecutionData
     bool m_annex_present;
     //! Hash of the annex data.
     uint256 m_annex_hash;
+
+    //! The largest stack element and push the script may have: MAX_SCRIPT_ELEMENT_SIZE, or
+    //! MAX_SHRINCS_SCRIPT_ELEMENT_SIZE in a tapscript with OP_CHECKSHRINCS* (bip-checkshrincs).
+    unsigned int m_max_element_size{MAX_SCRIPT_ELEMENT_SIZE};
 
     //! Whether m_validation_weight_left is initialized.
     bool m_validation_weight_left_init = false;

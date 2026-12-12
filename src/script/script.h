@@ -70,11 +70,16 @@ inline constexpr int64_t VALIDATION_WEIGHT_PER_SIGOP_PASSED{50};
 // a SHRINCS key (bip-checkshrincs), by its first (indicator) byte: a stateless
 // signature (SHRINCS_STATELESS_INDICATOR) or anything else, a stateful one. Set
 // from benchmarks against BIP340's 50. Keys of other sizes cost none. A SHRINCS
-// signature is at least 548 bytes and cannot be copied, so a valid one always
-// brings more budget than it costs.
+// signature is at least 548 bytes, so a check with a signature of its own always
+// brings more budget than it costs; one that reuses a copied signature need not.
 inline constexpr uint8_t SHRINCS_STATELESS_INDICATOR{255};
 inline constexpr int64_t VALIDATION_WEIGHT_SHRINCS_STATEFUL{75};
 inline constexpr int64_t VALIDATION_WEIGHT_SHRINCS_STATELESS{750};
+
+// The largest stack element and push in a tapscript that contains OP_CHECKSHRINCS*
+// (bip-checkshrincs), instead of MAX_SCRIPT_ELEMENT_SIZE: room for the largest SHRINCS
+// signature and its hash type.
+inline constexpr unsigned int MAX_SHRINCS_SCRIPT_ELEMENT_SIZE{6000};
 
 // Size of a SHRINCS public key in tapscript (bip-checkshrincs). OP_CHECKSHRINCS* treat keys of
 // other non-zero sizes as unknown types, as OP_CHECKSIG* does.
