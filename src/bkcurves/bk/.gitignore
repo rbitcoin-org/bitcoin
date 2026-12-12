@@ -1,0 +1,7 @@
+/build/
+__pycache__/
+/bench-results-*.txt
+/build.log
+/build-error.log
+!/Makefile
+!/vectors/*.csv
