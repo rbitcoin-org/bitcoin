@@ -19,6 +19,7 @@
 #include <uint256.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <compare>
 #include <cstring>
@@ -359,6 +360,21 @@ static bool EvalChecksigPreTapscript(const valtype& vchSig, const valtype& vchPu
 //! The largest SHRINCS signature, with its hash type, fits in a stack element (bip-checkshrincs).
 static_assert(shrincs::SIGNATURE_SIZE_MAX + 1 <= MAX_SHRINCS_SCRIPT_ELEMENT_SIZE);
 
+/** Whether OP_TRIPSIG or OP_TRIPSHRINCS replaces a key of this size for the block being validated
+ *  (bip-tripwire): each opcode reads the tripwires of its own signature opcodes. */
+static bool TripwireTripped(script_verify_flags flags, opcodetype opcode, size_t key_size)
+{
+    if (opcode == OP_TRIPSHRINCS) {
+        return key_size == SHRINCS_TAPSCRIPT_PUBKEY_SIZE && (flags & SCRIPT_VERIFY_TRIPPED_SHRINCS);
+    }
+    switch (key_size) {
+    case 32: return (flags & SCRIPT_VERIFY_TRIPPED_SIG32) != 0;
+    case 48: return (flags & SCRIPT_VERIFY_TRIPPED_SIG48) != 0;
+    case 64: return (flags & SCRIPT_VERIFY_TRIPPED_SIG64) != 0;
+    default: return false;
+    }
+}
+
 static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
     assert(sigversion == SigVersion::TAPSCRIPT);
@@ -369,6 +385,13 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
      *    the script execution fails when using empty signature with invalid public key;
      *    the script execution fails when using non-empty invalid signature.
      */
+    // A 2-byte key, such as the dead key OP_TRIPSIG and OP_TRIPSHRINCS leave, never verifies: an empty
+    // signature fails the check as usual, and any other fails the script (bip-tripwire).
+    if ((flags & SCRIPT_VERIFY_TRIPWIRE) && pubkey.size() == DEAD_KEY_SIZE) {
+        if (!sig.empty()) return set_error(serror, SCRIPT_ERR_DEAD_KEY_SIG);
+        success = false;
+        return true;
+    }
     // bk383 (48-byte) and bk511 (64-byte) keys: bip-bk-tapscript.
     const bool bk_key{(flags & SCRIPT_VERIFY_BKCURVES) != 0 && (pubkey.size() == 48 || pubkey.size() == 64)};
     success = !sig.empty();
@@ -418,6 +441,13 @@ static bool EvalCheckShrincs(const valtype& sig, const valtype& pubkey, ScriptEx
     // As in EvalChecksigTapscript, upgradable key sizes precede other rules, an empty key fails
     // the script, and so does a non-empty invalid signature. Unlike there, only a SHRINCS key is
     // charged validation weight: a key of an upgradable size costs none until a soft fork sets it.
+    // A 2-byte key, such as the dead key OP_TRIPSIG and OP_TRIPSHRINCS leave, never verifies: an empty
+    // signature fails the check as usual, and any other fails the script (bip-tripwire).
+    if ((flags & SCRIPT_VERIFY_TRIPWIRE) && pubkey.size() == DEAD_KEY_SIZE) {
+        if (!sig.empty()) return set_error(serror, SCRIPT_ERR_DEAD_KEY_SIG);
+        success = false;
+        return true;
+    }
     success = !sig.empty();
     if (pubkey.size() == 0) {
         return set_error(serror, SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY);
@@ -1199,6 +1229,20 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 }
                 break;
 
+                case OP_TRIPSIG:
+                case OP_TRIPSHRINCS:
+                {
+                    // Reached only in tapscript with SCRIPT_VERIFY_TRIPWIRE: there they are
+                    // OP_SUCCESS213-214 otherwise, and elsewhere invalid opcodes.
+                    if (sigversion != SigVersion::TAPSCRIPT || !(flags & SCRIPT_VERIFY_TRIPWIRE)) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+
+                    // (key -- key | dead key)
+                    if (stack.size() < 1) return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+                    if (TripwireTripped(flags, opcode, stacktop(-1).size())) {
+                        stacktop(-1).assign(TRIPWIRE_DEAD_KEY.begin(), TRIPWIRE_DEAD_KEY.end());
+                    }
+                }
+                break;
 
                 case OP_CHECKMULTISIG:
                 case OP_CHECKMULTISIGVERIFY:
@@ -2016,6 +2060,7 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
                 execdata.m_max_element_size = MAX_SHRINCS_SCRIPT_ELEMENT_SIZE;
                 continue;
             }
+            if ((flags & SCRIPT_VERIFY_TRIPWIRE) && (opcode == OP_TRIPSIG || opcode == OP_TRIPSHRINCS)) continue;
             if (IsOpSuccess(opcode)) {
                 if (flags & SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS) {
                     return set_error(serror, SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
@@ -2432,6 +2477,11 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(P2MR),
         FLAG_NAME(CHECKSHRINCS),
         FLAG_NAME(BKCURVES),
+        FLAG_NAME(TRIPWIRE),
+        FLAG_NAME(TRIPPED_SIG32),
+        FLAG_NAME(TRIPPED_SIG48),
+        FLAG_NAME(TRIPPED_SIG64),
+        FLAG_NAME(TRIPPED_SHRINCS),
     };
 #undef FLAG_NAME
     return g_names_to_enum;

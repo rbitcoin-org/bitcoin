@@ -41,6 +41,7 @@ constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
     DEPLOYMENT_BKCURVES, // bip-bk-tapscript; deployment TBD
+    DEPLOYMENT_TRIPWIRE, // bip-tripwire; deployment TBD
     // NOTE: Also add new deployments to VersionBitsDeploymentInfo in deploymentinfo.cpp
     // Removing an entry may require bumping MinBIP9WarningHeight.
     MAX_VERSION_BITS_DEPLOYMENTS
@@ -120,6 +121,10 @@ struct Params {
      * This prevents us from warning about the CSV, segwit and taproot activations. */
     int MinBIP9WarningHeight;
     std::array<BIP9Deployment,MAX_VERSION_BITS_DEPLOYMENTS> vDeployments;
+    /** bip-tripwire keys: the OP_CHECKSIG tripwires of 32-, 48- and 64-byte keys, then the
+     *  OP_CHECKSHRINCS tripwire. A tapscript spend of the leaf <key> OP_CHECKSIG (OP_CHECKSHRINCS for
+     *  the last) trips that tripwire. NUMS keys, except on regtest. */
+    std::array<std::vector<unsigned char>, 4> tripwire_keys;
     /** Proof of work parameters */
     uint256 powLimit;
     bool fPowAllowMinDifficultyBlocks;

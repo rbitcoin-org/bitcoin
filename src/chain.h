@@ -83,7 +83,14 @@ enum BlockStatus : uint32_t {
 
     BLOCK_STATUS_RESERVED    =   256, //!< Unused flag that was previously set on assumeutxo snapshot blocks and their
                                       //!< ancestors before they were validated, and unset when they were validated.
+
+    BLOCK_TRIPWIRE_TRIPS     =   512, //!< the block tripped tripwires (bip-tripwire); m_tripwire_trips is stored
 };
+
+/** bip-tripwire: a mask of tripwires, one bit each for the OP_CHECKSIG tripwires of 32-, 48- and
+ *  64-byte keys and the OP_CHECKSHRINCS tripwire. */
+inline constexpr uint8_t TRIPWIRE_SIG32{1}, TRIPWIRE_SIG48{2}, TRIPWIRE_SIG64{4}, TRIPWIRE_SHRINCS{8};
+inline constexpr uint8_t TRIPWIRE_ALL{TRIPWIRE_SIG32 | TRIPWIRE_SIG48 | TRIPWIRE_SIG64 | TRIPWIRE_SHRINCS};
 
 /** The block chain is a tree shaped structure starting with the
  * genesis block at the root, with each block potentially having multiple
@@ -150,6 +157,13 @@ public:
 
     //! (memory only) Maximum nTime in the chain up to and including this block.
     unsigned int nTimeMax{0};
+
+    //! Tripwires this block tripped (bip-tripwire). Set when the block is connected, and
+    //! stored with the index when non-zero (BLOCK_TRIPWIRE_TRIPS).
+    uint8_t m_tripwire_trips GUARDED_BY(::cs_main){0};
+
+    //! (memory only) Tripwires tripped by this block or an ancestor: tripped for its children.
+    uint8_t m_tripwire_tripped GUARDED_BY(::cs_main){0};
 
     explicit CBlockIndex(const CBlockHeader& block)
         : nVersion{block.nVersion},
@@ -349,6 +363,7 @@ public:
         if (obj.nStatus & (BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO)) READWRITE(VARINT_MODE(obj.nFile, VarIntMode::NONNEGATIVE_SIGNED));
         if (obj.nStatus & BLOCK_HAVE_DATA) READWRITE(VARINT(obj.nDataPos));
         if (obj.nStatus & BLOCK_HAVE_UNDO) READWRITE(VARINT(obj.nUndoPos));
+        if (obj.nStatus & BLOCK_TRIPWIRE_TRIPS) READWRITE(obj.m_tripwire_trips);
 
         // block header
         READWRITE(obj.nVersion);

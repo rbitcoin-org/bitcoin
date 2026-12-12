@@ -115,6 +115,8 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid bk signature hash type";
         case SCRIPT_ERR_BK_SIG:
             return "Invalid bk signature";
+        case SCRIPT_ERR_DEAD_KEY_SIG:
+            return "Non-empty signature for a 2-byte public key";
         case SCRIPT_ERR_SCHNORR_SIG:
             return "Invalid Schnorr signature";
         case SCRIPT_ERR_TAPROOT_WRONG_CONTROL_SIZE:

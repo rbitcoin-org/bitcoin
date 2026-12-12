@@ -16,6 +16,7 @@
 #include <util/hash_type.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -90,6 +91,13 @@ inline constexpr unsigned int MAX_SHRINCS_SCRIPT_ELEMENT_SIZE{6000};
 // Size of a SHRINCS public key in tapscript (bip-checkshrincs). OP_CHECKSHRINCS* treat keys of
 // other non-zero sizes as unknown types, as OP_CHECKSIG* does.
 inline constexpr size_t SHRINCS_TAPSCRIPT_PUBKEY_SIZE{48};
+
+// In tapscript, a public key of this size never verifies in OP_CHECKSIG* and OP_CHECKSHRINCS*
+// (bip-tripwire): an empty signature fails the check as usual and any other fails the script.
+inline constexpr size_t DEAD_KEY_SIZE{2};
+
+// bip-tripwire: OP_TRIPSIG and OP_TRIPSHRINCS leave TRIPWIRE_DEAD_KEY in place of a tripped key.
+inline constexpr std::array<unsigned char, DEAD_KEY_SIZE> TRIPWIRE_DEAD_KEY{0xde, 0xad};
 
 // How much weight budget is added to the witness size (Tapscript only, see BIP 342).
 inline constexpr int64_t VALIDATION_WEIGHT_OFFSET{50};
@@ -244,6 +252,10 @@ enum opcodetype
     OP_CHECKSHRINCS = 0xd2,
     OP_CHECKSHRINCSVERIFY = 0xd3,
     OP_CHECKSHRINCSADD = 0xd4,
+
+    // bip-tripwire (tapscript only), redefined from OP_SUCCESS213-214
+    OP_TRIPSIG = 0xd5,
+    OP_TRIPSHRINCS = 0xd6,
 
     OP_INVALIDOPCODE = 0xff,
 };

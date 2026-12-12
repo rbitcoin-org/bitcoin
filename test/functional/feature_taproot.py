@@ -676,8 +676,9 @@ TX_STANDARD_VERSIONS = [1, 2, TX_MAX_STANDARD_VERSION]
 
 # === Actual test cases ===
 
-# Key sizes with a meaning in tapscript: BIP340 (32), bk383 (48) and bk511 (64) (bip-bk-tapscript).
-DEFINED_PUBKEY_SIZES = (32, 48, 64)
+# Key sizes with a meaning in tapscript: BIP340 (32), bk383 (48) and bk511 (64) (bip-bk-tapscript),
+# and 2, which never verifies (bip-tripwire).
+DEFINED_PUBKEY_SIZES = (2, 32, 48, 64)
 
 
 def spenders_taproot_active():

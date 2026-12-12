@@ -106,6 +106,7 @@ BASE_SCRIPTS = [
     'feature_taproot.py',
     'feature_bk_tapscript.py',
     'feature_p2mr.py',
+    'feature_tripwire.py',
     'feature_checkshrincs.py',
     'feature_block.py',
     'mempool_ephemeral_dust.py',
