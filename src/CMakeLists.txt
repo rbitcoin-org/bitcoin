@@ -62,6 +62,7 @@ target_link_libraries(bitcoin_clientversion
 add_dependencies(bitcoin_clientversion generate_build_info)
 
 add_subdirectory(crypto)
+add_subdirectory(crypto/bk)
 add_subdirectory(util)
 if(ENABLE_IPC)
   add_subdirectory(ipc)
@@ -78,6 +79,7 @@ add_library(bitcoin_consensus STATIC EXCLUDE_FROM_ALL
   primitives/block.cpp
   primitives/transaction.cpp
   pubkey.cpp
+  script/bkcurves.cpp
   script/interpreter.cpp
   script/script.cpp
   script/script_error.cpp
@@ -87,8 +89,12 @@ target_link_libraries(bitcoin_consensus
   PRIVATE
     core_interface
     bitcoin_crypto
+    bitcoin_bkcurves
     secp256k1
 )
+# The Makefile generator of older CMake does not order an object library
+# linked into an EXCLUDE_FROM_ALL static library before it.
+add_dependencies(bitcoin_consensus bitcoin_bkcurves)
 
 if(WITH_ZMQ)
   add_subdirectory(zmq)
