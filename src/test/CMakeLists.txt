@@ -20,6 +20,7 @@ add_executable(test_bitcoin
   bip32_tests.cpp
   bip324_tests.cpp
   bip352_tests.cpp
+  bkcurves_tests.cpp
   blockchain_tests.cpp
   blockencodings_tests.cpp
   blockfilter_index_tests.cpp
@@ -150,6 +151,7 @@ add_executable(test_bitcoin
 include(TargetDataSources)
 target_json_data_sources(test_bitcoin
   data/base58_encode_decode.json
+  data/bk_schnorr_vectors.json
   data/bip341_wallet_vectors.json
   data/bip352_send_and_receive_vectors.json
   data/blockfilters.json

@@ -216,7 +216,7 @@ class BlockchainTest(BitcoinTestFramework):
         assert_equal(gdi_result, {
           "hash": blockhash,
           "height": height,
-          "script_flags": ["CHECKLOCKTIMEVERIFY","CHECKSEQUENCEVERIFY","CHECKSHRINCS","DERSIG","NULLDUMMY","P2MR","P2SH","TAPROOT","WITNESS"],
+          "script_flags": ["BKCURVES","CHECKLOCKTIMEVERIFY","CHECKSEQUENCEVERIFY","CHECKSHRINCS","DERSIG","NULLDUMMY","P2MR","P2SH","TAPROOT","WITNESS"],
           "deployments": {
             'bip34': {'type': 'buried', 'active': True, 'height': 2},
             'bip66': {'type': 'buried', 'active': True, 'height': 3},
@@ -224,6 +224,7 @@ class BlockchainTest(BitcoinTestFramework):
             'csv': {'type': 'buried', 'active': True, 'height': 5},
             'segwit': {'type': 'buried', 'active': True, 'height': 6},
             'p2mr': {'type': 'buried', 'active': True, 'height': 1},
+            'bkcurves': {'type': 'buried', 'active': True, 'height': 0},
             'testdummy': {
                 'type': 'bip9',
                 'bip9': {

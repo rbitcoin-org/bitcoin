@@ -35,8 +35,10 @@ enum BuriedDeployment : int16_t {
     // Pay-to-Merkle-Root outputs (BIP 360) and the script leaf versions defined for them, with
     // OP_CHECKSHRINCS* and large stack elements in tapscript (bip-checkshrincs): one activation.
     DEPLOYMENT_P2MR,
+    // bk383 and bk511 keys in tapscript (bip-bk-tapscript).
+    DEPLOYMENT_BKCURVES,
 };
-constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_P2MR; }
+constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_BKCURVES; }
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
@@ -117,6 +119,11 @@ struct Params {
      * by default. -testactivationheight=p2mr@<height> sets the height, for example on a
      * custom signet. */
     int P2MRHeight{std::numeric_limits<int>::max()};
+    /** Block height at which bk383 and bk511 keys in tapscript (bip-bk-tapscript) become
+     * active. Regtest activates them at genesis; no other network deploys them by default.
+     * -testactivationheight=bkcurves@<height> sets the height. A height stands in for the
+     * deployment until it has one. */
+    int BKCurvesHeight{std::numeric_limits<int>::max()};
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV, segwit and taproot activations. */
     int MinBIP9WarningHeight;
@@ -164,6 +171,8 @@ struct Params {
             return SegwitHeight;
         case DEPLOYMENT_P2MR:
             return P2MRHeight;
+        case DEPLOYMENT_BKCURVES:
+            return BKCurvesHeight;
         } // no default case, so the compiler can warn about missing cases
         return std::numeric_limits<int>::max();
     }

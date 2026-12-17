@@ -676,6 +676,9 @@ TX_STANDARD_VERSIONS = [1, 2, TX_MAX_STANDARD_VERSION]
 
 # === Actual test cases ===
 
+# Key sizes with a meaning in tapscript: BIP340 (32), bk383 (48) and bk511 (64) (bip-bk-tapscript).
+DEFINED_PUBKEY_SIZES = (32, 48, 64)
+
 
 def spenders_taproot_active():
     """Return a list of Spenders for testing post-Taproot activation behavior."""
@@ -1113,7 +1116,7 @@ def spenders_taproot_active():
     ]
     for annex in [None, bytes([ANNEX_TAG]) + random.randbytes(random.randrange(1000))]:
         for hashtype in [SIGHASH_DEFAULT, SIGHASH_ALL]:
-            for pubkey in [pubs[1], random.randbytes(random.choice([x for x in range(2, 81) if x != 32]))]:
+            for pubkey in [pubs[1], random.randbytes(random.choice([x for x in range(2, 81) if x not in DEFINED_PUBKEY_SIZES]))]:
                 for fn_num, fn in enumerate(SIGOPS_RATIO_SCRIPTS):
                     merkledepth = random.randrange(129)
 
