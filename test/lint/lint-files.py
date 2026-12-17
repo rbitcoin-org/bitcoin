@@ -177,6 +177,9 @@ def check_shebang_file_permissions(files_meta) -> int:
 
     failed_tests = 0
     for filename in filenames:
+        # The libbkcurves subtree keeps its upstream file modes.
+        if filename.startswith("src/bkcurves/"):
+            continue
         file_meta = files_meta[filename]
         if file_meta.permissions != ALLOWED_PERMISSION_EXECUTABLES:
             # These file types are typically expected to be sourced and not executed directly

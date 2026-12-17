@@ -63,6 +63,7 @@ pub fn commit_range() -> String {
 pub fn get_subtrees() -> Vec<&'static str> {
     // Keep in sync with [test/lint/README.md#git-subtree-checksh]
     vec![
+        "src/bkcurves",
         "src/crc32c",
         "src/crypto/ctaes",
         "src/ipc/libmultiprocess",

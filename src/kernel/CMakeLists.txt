@@ -46,6 +46,7 @@ add_library(bitcoinkernel
   ../pubkey.cpp
   ../random.cpp
   ../randomenv.cpp
+  ../script/bkcurves.cpp
   ../script/interpreter.cpp
   ../script/script.cpp
   ../script/script_error.cpp
@@ -100,6 +101,7 @@ target_link_libraries(bitcoinkernel
     core_interface
     kernel_warn_interface
     secp256k1_objs
+    bitcoin_bkcurves
     $<$<PLATFORM_ID:Windows>:bcrypt>
     $<TARGET_NAME_IF_EXISTS:USDT::headers>
     Boost::headers
