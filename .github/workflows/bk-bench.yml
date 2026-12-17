@@ -1,0 +1,288 @@
+# Builds, tests and benchmarks bk/ (bk383/bk511 Schnorr verification against
+# upstream BIP 340) on x86-64 Linux, ARM64 Linux and Apple Silicon macOS.
+# The results are in each job's summary and in the bench-* artifacts.
+# Shared runners are noisy: compare ratios within a job, not times across jobs.
+name: bk bench
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.os }} ${{ matrix.cc }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, cc: gcc }
+          - { os: ubuntu-24.04-arm, cc: gcc }
+          - { os: ubuntu-24.04-arm, cc: clang }
+          - { os: macos-26, cc: clang }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bench (tests run first; timings print only if they pass)
+        working-directory: bk
+        env:
+          CC: ${{ matrix.cc }}
+          BENCH_OUT_NAME: bench-${{ matrix.os }}-${{ matrix.cc }}.txt
+        run: |
+          ./bench.sh
+          cat bench-${{ matrix.os }}-${{ matrix.cc }}.txt
+      - name: Summary
+        if: always()
+        working-directory: bk
+        run: |
+          f=bench-${{ matrix.os }}-${{ matrix.cc }}.txt
+          if [ -f "$f" ]; then
+            { echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ matrix.os }}-${{ matrix.cc }}
+          path: bk/bench-*.txt
+          if-no-files-found: warn
+
+  bench-32bit:
+    name: ubuntu-24.04 gcc (32-bit int64 fallback)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check int128_struct (64-bit MSVC emulation)
+        working-directory: bk
+        run: make B=build-struct CFLAGS="-O2 -DUSE_FORCE_WIDEMUL_INT128_STRUCT" check
+      - name: Check alternate window sizes and precomputed table reproducibility
+        working-directory: bk
+        run: |
+          make B=build-w2 ECMULT_WINDOW_SIZE=2 CFLAGS="-O2" check
+          make B=build-w8 ECMULT_WINDOW_SIZE=8 CFLAGS="-O2" check
+          make B=build-nomod BK_MODULES="" CFLAGS="-O2" check build-nomod/bk383.o build-nomod/bk511.o
+          make B=build-exonly BK_MODULES="-DENABLE_MODULE_EXTRAKEYS" CFLAGS="-O2" check build-exonly/bk383.o build-exonly/bk511.o
+          make B=build-ellonly BK_MODULES="-DENABLE_MODULE_ELLSWIFT" CFLAGS="-O2" check build-ellonly/bk383.o build-ellonly/bk511.o
+          make B=build-ecdhrec BK_MODULES="-DENABLE_MODULE_ECDH -DENABLE_MODULE_RECOVERY" CFLAGS="-O2" check build-ecdhrec/bk383.o build-ecdhrec/bk511.o
+          make B=build-sp BK_MODULES="-DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SILENTPAYMENTS" CFLAGS="-O2" check build-sp/bk383.o build-sp/bk511.o
+          make B=build-pre CFLAGS="-O2" precompute-ecmult precompute-ecmult-gen
+          python3 tools/gen_curve.py
+          python3 tools/gen_exhaustive_groups.py
+          python3 tools/gen_testdata.py
+          python3 tools/gen_sigdata.py
+          python3 tools/gen_moduledata.py
+          python3 tools/check_headers.py
+          git diff --exit-code src/curves/ src/testdata/bk383.h src/testdata/bk511.h src/testdata/secp256k1.h src/testdata/bk383_sigs.h src/testdata/bk511_sigs.h src/testdata/bk383_modules.h src/testdata/bk511_modules.h src/precomputed_ecmult_bk383.c src/precomputed_ecmult_bk511.c src/precomputed_ecmult_gen_bk383.c src/precomputed_ecmult_gen_bk511.c
+          dirty=$(git status --porcelain src/)
+          test -z "$dirty" || { printf 'Unexpected dirty/untracked files under bk/src/:\n%s\n' "$dirty"; exit 1; }
+      - name: Check header co-inclusion (C89 & C++), archives, and symbol hygiene
+        working-directory: bk
+        run: |
+          make B=build-hdr CFLAGS="-O2" build-hdr/libbk383.a build-hdr/libbk511.a build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o
+          NM383=$(nm -g --defined-only build-hdr/libbk383.a)
+          NM511=$(nm -g --defined-only build-hdr/libbk511.a)
+          BAD383=$(printf '%s\n' "$NM383" | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk383_' || true)
+          BAD511=$(printf '%s\n' "$NM511" | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk511_' || true)
+          test -z "$BAD383" || { echo "Unexpected libbk383.a symbols: $BAD383"; exit 1; }
+          test -z "$BAD511" || { echo "Unexpected libbk511.a symbols: $BAD511"; exit 1; }
+          python3 tools/check_headers.py --check-exports nm build-hdr/libbk383.a build-hdr/libbk511.a
+          cat > build-hdr/coinclusion.c << 'EOF'
+          #include "secp256k1.h"
+          #include "secp256k1_preallocated.h"
+          #include "secp256k1_ecdh.h"
+          #include "secp256k1_recovery.h"
+          #include "secp256k1_extrakeys.h"
+          #include "secp256k1_schnorrsig.h"
+          #include "secp256k1_musig.h"
+          #include "secp256k1_ellswift.h"
+          #include "secp256k1_silentpayments.h"
+          #include "bk383.h"
+          #include "bk383_preallocated.h"
+          #include "bk383_ecdh.h"
+          #include "bk383_recovery.h"
+          #include "bk383_extrakeys.h"
+          #include "bk383_schnorrsig.h"
+          #include "bk383_musig.h"
+          #include "bk383_ellswift.h"
+          #include "bk383_silentpayments.h"
+          #include "bk511.h"
+          #include "bk511_preallocated.h"
+          #include "bk511_ecdh.h"
+          #include "bk511_recovery.h"
+          #include "bk511_extrakeys.h"
+          #include "bk511_schnorrsig.h"
+          #include "bk511_musig.h"
+          #include "bk511_ellswift.h"
+          #include "bk511_silentpayments.h"
+          int main(void) {
+              return !(secp256k1_selftest(), bk383_selftest(), bk511_selftest(), 1);
+          }
+          EOF
+          gcc -std=c89 -pedantic -Wall -Wextra -Werror -I../include -Iinclude build-hdr/coinclusion.c build-hdr/libbk383.a build-hdr/libbk511.a build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o -o build-hdr/coinclusion_c89
+          ./build-hdr/coinclusion_c89
+          g++ -Wall -Wextra -Werror -I../include -Iinclude -x c++ build-hdr/coinclusion.c -x none build-hdr/libbk383.a build-hdr/libbk511.a build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o -o build-hdr/coinclusion_cpp
+          ./build-hdr/coinclusion_cpp
+      - name: Constant-time tests under Valgrind (64-bit, int128_struct, and 32-bit INT64)
+        working-directory: bk
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq valgrind
+          make B=build-ctime64 CFLAGS="-O2" check-ctime
+          make B=build-ctime-struct CFLAGS="-O2 -DUSE_FORCE_WIDEMUL_INT128_STRUCT" check-ctime
+          make B=build-ctime32 CFLAGS="-O2 -DUSE_FORCE_WIDEMUL_INT64" check-ctime
+      - name: Bench 32-bit fallback (vs 32-bit and 64-bit secp256k1)
+        working-directory: bk
+        env:
+          CC: gcc
+          CFLAGS: -O2 -DUSE_FORCE_WIDEMUL_INT64
+          BENCH_OUT_NAME: bench-ubuntu-24.04-gcc-int64.txt
+        run: |
+          ./bench.sh
+          make B=build-64 CFLAGS="-O2" build-64/verify_bench >/dev/null
+          {
+            echo
+            echo "=== 64-bit baseline on same runner (for 32-bit vs 64-bit secp256k1 ratio) ==="
+            taskset -c 1 ./build-64/verify_bench
+          } >> bench-ubuntu-24.04-gcc-int64.txt
+          cat bench-ubuntu-24.04-gcc-int64.txt
+      - name: Summary
+        if: always()
+        working-directory: bk
+        run: |
+          f=bench-ubuntu-24.04-gcc-int64.txt
+          if [ -f "$f" ]; then
+            { echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-ubuntu-24.04-gcc-int64
+          path: bk/bench-ubuntu-24.04-gcc-int64.txt
+          if-no-files-found: warn
+
+  windows-msvc:
+    name: windows-latest MSVC (x64 int128_struct + int64 fallback)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build, test, and benchmark with MSVC x64 (int128_struct)
+        working-directory: bk
+        shell: cmd
+        run: |
+          mkdir build-msvc64
+          cl /nologo /O2 /W3 /Isrc /I..\src /DBK_CURVE=383 src\tests.c /Febuild-msvc64\test_field_383.exe || exit /b 1
+          cl /nologo /O2 /W3 /Isrc /I..\src /DBK_CURVE=511 src\tests.c /Febuild-msvc64\test_field_511.exe || exit /b 1
+          cl /nologo /O2 /W3 /Isrc /I..\src /DBK_CURVE=256 src\tests.c /Febuild-msvc64\test_field_256.exe || exit /b 1
+          cl /nologo /O2 /W3 /DVERIFY /Isrc /I..\src /DBK_CURVE=511 src\tests.c /Febuild-msvc64\test_field_511_v.exe || exit /b 1
+          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /c src\precomputed_ecmult_bk383.c /Fobuild-msvc64\precomputed_ecmult_bk383.obj || exit /b 1
+          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /c src\precomputed_ecmult_bk511.c /Fobuild-msvc64\precomputed_ecmult_bk511.obj || exit /b 1
+          cl /nologo /O2 /W3 /Isrc /I..\src /c src\precomputed_ecmult_gen_bk383.c /Fobuild-msvc64\precomputed_ecmult_gen_bk383.obj || exit /b 1
+          cl /nologo /O2 /W3 /Isrc /I..\src /c src\precomputed_ecmult_gen_bk511.c /Fobuild-msvc64\precomputed_ecmult_gen_bk511.obj || exit /b 1
+          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=383 src\test_verify.c build-msvc64\precomputed_ecmult_bk383.obj build-msvc64\precomputed_ecmult_gen_bk383.obj /Febuild-msvc64\test_verify_383.exe || exit /b 1
+          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=511 src\test_verify.c build-msvc64\precomputed_ecmult_bk511.obj build-msvc64\precomputed_ecmult_gen_bk511.obj /Febuild-msvc64\test_verify_511.exe || exit /b 1
+          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=383 src\tests_exhaustive.c build-msvc64\precomputed_ecmult_bk383.obj build-msvc64\precomputed_ecmult_gen_bk383.obj /Febuild-msvc64\test_exhaustive_383.exe || exit /b 1
+          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=511 src\tests_exhaustive.c build-msvc64\precomputed_ecmult_bk511.obj build-msvc64\precomputed_ecmult_gen_bk511.obj /Febuild-msvc64\test_exhaustive_511.exe || exit /b 1
+          build-msvc64\test_field_383.exe || exit /b 1
+          build-msvc64\test_field_511.exe || exit /b 1
+          build-msvc64\test_field_256.exe || exit /b 1
+          build-msvc64\test_field_511_v.exe || exit /b 1
+          build-msvc64\test_verify_383.exe || exit /b 1
+          build-msvc64\test_verify_511.exe || exit /b 1
+          build-msvc64\test_exhaustive_383.exe || exit /b 1
+          build-msvc64\test_exhaustive_511.exe || exit /b 1
+          cl /nologo /O2 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /c src\bk383.c /Fobuild-msvc64\bk383.obj || exit /b 1
+          cl /nologo /O2 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /c src\bk511.c /Fobuild-msvc64\bk511.obj || exit /b 1
+          cl /nologo /O2 /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DECMULT_WINDOW_SIZE=15 /I..\include /I..\src /c ..\src\secp256k1.c /Fobuild-msvc64\secp256k1.obj || exit /b 1
+          cl /nologo /O2 /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DECMULT_WINDOW_SIZE=15 /I..\include /I..\src /c ..\src\precomputed_ecmult.c /Fobuild-msvc64\precomputed_ecmult.obj || exit /b 1
+          cl /nologo /O2 /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /I..\include /I..\src /c ..\src\precomputed_ecmult_gen.c /Fobuild-msvc64\precomputed_ecmult_gen.obj || exit /b 1
+          cl /nologo /O2 /DBK_CURVE=383 /DBK383_STATIC /c perf\verify_bench_one.c /Fobuild-msvc64\vb383.obj || exit /b 1
+          cl /nologo /O2 /DBK_CURVE=511 /DBK511_STATIC /c perf\verify_bench_one.c /Fobuild-msvc64\vb511.obj || exit /b 1
+          cl /nologo /O2 /I..\include /c perf\verify_bench_secp.c /Fobuild-msvc64\vbsecp.obj || exit /b 1
+          cl /nologo /O2 perf\verify_bench_main.c build-msvc64\vb383.obj build-msvc64\vb511.obj build-msvc64\vbsecp.obj build-msvc64\bk383.obj build-msvc64\bk511.obj build-msvc64\precomputed_ecmult_bk383.obj build-msvc64\precomputed_ecmult_bk511.obj build-msvc64\precomputed_ecmult_gen_bk383.obj build-msvc64\precomputed_ecmult_gen_bk511.obj build-msvc64\secp256k1.obj build-msvc64\precomputed_ecmult.obj build-msvc64\precomputed_ecmult_gen.obj /Febuild-msvc64\verify_bench.exe || exit /b 1
+          echo === MSVC x64 (int128_struct) === > bench-windows-msvc.txt
+          build-msvc64\verify_bench.exe >> bench-windows-msvc.txt || exit /b 1
+      - name: Build, test, and benchmark with MSVC (32-bit int64 fallback)
+        working-directory: bk
+        shell: cmd
+        run: |
+          mkdir build-msvc32
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /Isrc /I..\src /DBK_CURVE=383 src\tests.c /Febuild-msvc32\test_field_383.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /Isrc /I..\src /DBK_CURVE=511 src\tests.c /Febuild-msvc32\test_field_511.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /Isrc /I..\src /DBK_CURVE=256 src\tests.c /Febuild-msvc32\test_field_256.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DVERIFY /Isrc /I..\src /DBK_CURVE=511 src\tests.c /Febuild-msvc32\test_field_511_v.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /c src\precomputed_ecmult_bk383.c /Fobuild-msvc32\precomputed_ecmult_bk383.obj || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /c src\precomputed_ecmult_bk511.c /Fobuild-msvc32\precomputed_ecmult_bk511.obj || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /Isrc /I..\src /c src\precomputed_ecmult_gen_bk383.c /Fobuild-msvc32\precomputed_ecmult_gen_bk383.obj || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /Isrc /I..\src /c src\precomputed_ecmult_gen_bk511.c /Fobuild-msvc32\precomputed_ecmult_gen_bk511.obj || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=383 src\test_verify.c build-msvc32\precomputed_ecmult_bk383.obj build-msvc32\precomputed_ecmult_gen_bk383.obj /Febuild-msvc32\test_verify_383.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=511 src\test_verify.c build-msvc32\precomputed_ecmult_bk511.obj build-msvc32\precomputed_ecmult_gen_bk511.obj /Febuild-msvc32\test_verify_511.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=383 src\tests_exhaustive.c build-msvc32\precomputed_ecmult_bk383.obj build-msvc32\precomputed_ecmult_gen_bk383.obj /Febuild-msvc32\test_exhaustive_383.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=511 src\tests_exhaustive.c build-msvc32\precomputed_ecmult_bk511.obj build-msvc32\precomputed_ecmult_gen_bk511.obj /Febuild-msvc32\test_exhaustive_511.exe || exit /b 1
+          build-msvc32\test_field_383.exe || exit /b 1
+          build-msvc32\test_field_511.exe || exit /b 1
+          build-msvc32\test_field_256.exe || exit /b 1
+          build-msvc32\test_field_511_v.exe || exit /b 1
+          build-msvc32\test_verify_383.exe || exit /b 1
+          build-msvc32\test_verify_511.exe || exit /b 1
+          build-msvc32\test_exhaustive_383.exe || exit /b 1
+          build-msvc32\test_exhaustive_511.exe || exit /b 1
+          cl /nologo /O2 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /c src\bk383.c /Fobuild-msvc32\bk383.obj || exit /b 1
+          cl /nologo /O2 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /c src\bk511.c /Fobuild-msvc32\bk511.obj || exit /b 1
+          cl /nologo /O2 /DUSE_FORCE_WIDEMUL_INT64 /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DECMULT_WINDOW_SIZE=15 /I..\include /I..\src /c ..\src\secp256k1.c /Fobuild-msvc32\secp256k1.obj || exit /b 1
+          cl /nologo /O2 /DUSE_FORCE_WIDEMUL_INT64 /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DECMULT_WINDOW_SIZE=15 /I..\include /I..\src /c ..\src\precomputed_ecmult.c /Fobuild-msvc32\precomputed_ecmult.obj || exit /b 1
+          cl /nologo /O2 /DUSE_FORCE_WIDEMUL_INT64 /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /I..\include /I..\src /c ..\src\precomputed_ecmult_gen.c /Fobuild-msvc32\precomputed_ecmult_gen.obj || exit /b 1
+          cl /nologo /O2 /DBK_CURVE=383 /DBK383_STATIC /c perf\verify_bench_one.c /Fobuild-msvc32\vb383.obj || exit /b 1
+          cl /nologo /O2 /DBK_CURVE=511 /DBK511_STATIC /c perf\verify_bench_one.c /Fobuild-msvc32\vb511.obj || exit /b 1
+          cl /nologo /O2 /I..\include /c perf\verify_bench_secp.c /Fobuild-msvc32\vbsecp.obj || exit /b 1
+          cl /nologo /O2 perf\verify_bench_main.c build-msvc32\vb383.obj build-msvc32\vb511.obj build-msvc32\vbsecp.obj build-msvc32\bk383.obj build-msvc32\bk511.obj build-msvc32\precomputed_ecmult_bk383.obj build-msvc32\precomputed_ecmult_bk511.obj build-msvc32\precomputed_ecmult_gen_bk383.obj build-msvc32\precomputed_ecmult_gen_bk511.obj build-msvc32\secp256k1.obj build-msvc32\precomputed_ecmult.obj build-msvc32\precomputed_ecmult_gen.obj /Febuild-msvc32\verify_bench.exe || exit /b 1
+          echo. >> bench-windows-msvc.txt
+          echo === MSVC (32-bit int64 fallback) === >> bench-windows-msvc.txt
+          build-msvc32\verify_bench.exe >> bench-windows-msvc.txt || exit /b 1
+          type bench-windows-msvc.txt
+      - name: Summary
+        if: always()
+        working-directory: bk
+        shell: bash
+        run: |
+          f=bench-windows-msvc.txt
+          if [ -f "$f" ]; then
+            { echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-windows-msvc
+          path: bk/bench-windows-msvc.txt
+          if-no-files-found: warn
+
+  fuzz-and-exhaustive:
+    name: ubuntu-24.04 EXHAUSTIVE_TEST_ORDER + libFuzzer smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check all EXHAUSTIVE_TEST_ORDER configs (-DVERIFY)
+        working-directory: bk
+        run: make B=build-ex-orders CFLAGS="-O2 -DVERIFY -Werror" check-exhaustive-orders
+      - name: Standalone ASan/UBSan smoke-fuzz (14 targets)
+        working-directory: bk
+        run: make B=build-fuzz-smoke CFLAGS="-O2 -fsanitize=address,undefined -Werror" check-fuzz
+      - name: Clang libFuzzer + ASan/UBSan smoke-fuzz (14 targets)
+        working-directory: bk
+        run: |
+          make B=build-fuzz-lf CC=clang fuzz-libfuzzer
+          for f in build-fuzz-lf/fuzz-lf/fuzz_*; do
+            case "$f" in *.o) continue ;; esac
+            echo "=== libFuzzer smoke: $f ==="
+            "./$f" -runs=1500 -max_total_time=5
+          done
