@@ -157,6 +157,18 @@ enum class script_verify_flag_name : uint8_t {
     // bk383 (48-byte) and bk511 (64-byte) keys in tapscript (bip-bk-tapscript)
     SCRIPT_VERIFY_BKCURVES,
 
+    // OP_TRIPSIG and OP_TRIPSHRINCS in tapscript, and 2-byte keys that never verify in
+    // OP_CHECKSIG* and OP_CHECKSHRINCS* (bip-tripwire)
+    SCRIPT_VERIFY_TRIPWIRE,
+
+    // Chain state, not rules: the tripwires tripped for the block being validated (bip-tripwire).
+    // OP_TRIPSIG replaces a 32-, 48- or 64-byte key whose OP_CHECKSIG tripwire has tripped with the
+    // dead key, and OP_TRIPSHRINCS a 48-byte key once the OP_CHECKSHRINCS tripwire has.
+    SCRIPT_VERIFY_TRIPPED_SIG32,
+    SCRIPT_VERIFY_TRIPPED_SIG48,
+    SCRIPT_VERIFY_TRIPPED_SIG64,
+    SCRIPT_VERIFY_TRIPPED_SHRINCS,
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER

@@ -295,12 +295,16 @@ static bool IsCurrentForFeeEstimation(Chainstate& active_chainstate) EXCLUSIVE_L
 
 void Chainstate::MaybeUpdateMempoolForReorg(
     DisconnectedBlockTransactions& disconnectpool,
-    bool fAddToMempool)
+    bool fAddToMempool,
+    uint8_t mempool_tripped)
 {
     if (!m_mempool) return;
 
     AssertLockHeld(cs_main);
     AssertLockHeld(m_mempool->cs);
+    // Before anything is added back: what is added back is checked under the new tip's
+    // tripped tripwires, and must not be dropped for the old tip's.
+    RemoveTripwireSpendsOnTrip(mempool_tripped);
     std::vector<Txid> vHashUpdate;
     {
         // disconnectpool is ordered so that the front is the most recently-confirmed
@@ -1135,6 +1139,12 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     const ChainstateManager& chainman{m_active_chainstate.m_chainman};
     if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_P2MR)) scriptVerifyFlags &= ~(SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS);
     if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_BKCURVES)) scriptVerifyFlags &= ~SCRIPT_VERIFY_BKCURVES;
+    if (!DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_TRIPWIRE)) {
+        scriptVerifyFlags &= ~SCRIPT_VERIFY_TRIPWIRE;
+    } else {
+        // The tripwires tripped for the next block (bip-tripwire).
+        scriptVerifyFlags |= TrippedScriptFlags(tip->m_tripwire_tripped);
+    }
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -1174,6 +1184,12 @@ bool MemPoolAccept::ConsensusScriptChecks(Workspace& ws)
     // invalid blocks (using TestBlockValidity), however allowing such
     // transactions into the mempool can be exploited as a DoS attack.
     script_verify_flags currentBlockScriptVerifyFlags{GetBlockScriptFlags(*m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman)};
+    // The policy checks used the tripwires tripped for the next block, so these must too
+    // (bip-tripwire): the tip's own trips apply from the next block on.
+    if (currentBlockScriptVerifyFlags & SCRIPT_VERIFY_TRIPWIRE) {
+        currentBlockScriptVerifyFlags &= ~TrippedScriptFlags(TRIPWIRE_ALL);
+        currentBlockScriptVerifyFlags |= TrippedScriptFlags(m_active_chainstate.m_chain.Tip()->m_tripwire_tripped);
+    }
 
     if (!CheckInputsFromMempoolAndCache(tx, state, m_view, m_pool, currentBlockScriptVerifyFlags,
                                         ws.m_precomputed_txdata, m_active_chainstate.CoinsTip(), GetValidationCache())) {
@@ -2314,6 +2330,111 @@ ConsensusScriptVerifyFlags add_pending_flag(const Consensus::Params& params, aut
 }
 } // namespace
 
+/** bip-tripwire: the script flags of a mask of tripped tripwires. */
+script_verify_flags TrippedScriptFlags(uint8_t tripped)
+{
+    script_verify_flags flags{SCRIPT_VERIFY_NONE};
+    if (tripped & TRIPWIRE_SIG32) flags |= SCRIPT_VERIFY_TRIPPED_SIG32;
+    if (tripped & TRIPWIRE_SIG48) flags |= SCRIPT_VERIFY_TRIPPED_SIG48;
+    if (tripped & TRIPWIRE_SIG64) flags |= SCRIPT_VERIFY_TRIPPED_SIG64;
+    if (tripped & TRIPWIRE_SHRINCS) flags |= SCRIPT_VERIFY_TRIPPED_SHRINCS;
+    return flags;
+}
+
+namespace {
+/** bip-tripwire: the tripwire leaves a block at block_index can trip, with P2MR's state. T's leaf
+ *  is <K_T> OP_CHECKSIG (OP_CHECKSHRINCS for the SHRINCS tripwire). A tripwire is trippable once
+ *  the deployment that verifies its key type is active: a spend of its leaf in a valid block then
+ *  verified a signature under K_T. */
+struct TripwireLeaves {
+    std::vector<std::pair<CScript, uint8_t>> leaves;
+    bool p2mr{false};
+
+    TripwireLeaves(const CBlockIndex& block_index, const ChainstateManager& chainman)
+    {
+        if (!DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_TRIPWIRE)) return;
+        p2mr = DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_P2MR);
+        const bool bk{DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_BKCURVES)};
+        const auto& keys{chainman.GetConsensus().tripwire_keys};
+        constexpr std::array<uint8_t, 4> bits{TRIPWIRE_SIG32, TRIPWIRE_SIG48, TRIPWIRE_SIG64, TRIPWIRE_SHRINCS};
+        // bk keys come with BKCURVES; SHRINCS keys with P2MR (bip-checkshrincs).
+        const std::array<bool, 4> enabled{true, bk, bk, p2mr};
+        for (size_t i{0}; i < keys.size(); ++i) {
+            if (!enabled[i]) continue;
+            leaves.emplace_back(CScript{} << keys[i] << (bits[i] == TRIPWIRE_SHRINCS ? OP_CHECKSHRINCS : OP_CHECKSIG), bits[i]);
+        }
+    }
+
+    /** The tripwires tx trips: an input trips T when it is a tapscript (leaf version 0xc0) spend
+     *  whose leaf is exactly T's, a P2TR script path or a P2MR leaf while P2MR is active. Decided
+     *  from the spent outputs and the witnesses, without running scripts, so view must hold the
+     *  outputs tx spends, including those of earlier transactions in its block. */
+    uint8_t Trips(const CTransaction& tx, const CCoinsViewCache& view) const
+    {
+        if (leaves.empty() || tx.IsCoinBase()) return 0;
+        uint8_t trips{0};
+        for (const CTxIn& in : tx.vin) {
+            const CScriptWitness& wit{in.scriptWitness};
+            size_t n{wit.size()};
+            if (n >= 2 && !wit[n - 1].empty() && wit[n - 1][0] == ANNEX_TAG) --n;
+            if (n < 2) continue;
+            const auto& control{wit[n - 1]};
+            if (control.empty() || (control[0] & TAPROOT_LEAF_MASK) != TAPROOT_LEAF_TAPSCRIPT) continue;
+            int version;
+            std::vector<unsigned char> program;
+            if (!view.AccessCoin(in.prevout).out.scriptPubKey.IsWitnessProgram(version, program) ||
+                program.size() != WITNESS_V1_TAPROOT_SIZE || !(version == 1 || (version == 2 && p2mr))) {
+                continue;
+            }
+            const auto& leaf{wit[n - 2]};
+            for (const auto& [script, bit] : leaves) {
+                if (std::ranges::equal(leaf, script)) trips |= bit;
+            }
+        }
+        return trips;
+    }
+};
+} // namespace
+
+/** bip-tripwire: whether a transaction runs a tapscript that contains OP_TRIPSIG or OP_TRIPSHRINCS.
+ *  Its validity can change when the tripped tripwires do. Looks at the leaf script of every witness spend
+ *  with two or more elements, so it may also find scripts that are not tapscripts. */
+static bool SpendsTripwireScript(const CTransaction& tx)
+{
+    for (const CTxIn& in : tx.vin) {
+        const CScriptWitness& wit{in.scriptWitness};
+        size_t n{wit.size()};
+        if (n >= 2 && !wit[n - 1].empty() && wit[n - 1][0] == ANNEX_TAG) --n;
+        if (n < 2) continue;
+        const auto& item{wit[n - 2]};
+        const CScript script(item.begin(), item.end());
+        CScript::const_iterator pc{script.begin()};
+        opcodetype opcode;
+        while (pc < script.end() && script.GetOp(pc, opcode)) {
+            if (opcode == OP_TRIPSIG || opcode == OP_TRIPSHRINCS) return true;
+        }
+    }
+    return false;
+}
+
+void Chainstate::RemoveTripwireSpendsOnTrip(uint8_t mempool_tripped)
+{
+    if (!m_mempool || !m_chain.Tip()) return;
+    AssertLockHeld(cs_main);
+    AssertLockHeld(m_mempool->cs);
+    // A trip only makes spends fail. When the tripwires tripped for the next block include one the
+    // mempool's were checked without, transactions whose scripts contain OP_TRIPSIG or
+    // OP_TRIPSHRINCS may now be invalid. Drop them. Fewer tripped invalidates nothing.
+    if ((m_chain.Tip()->m_tripwire_tripped & ~mempool_tripped) == 0) return;
+    // Not removeForReorg: its check that every entry's lock points are valid holds only after a
+    // reorganization's own pass has updated them, and this runs before that pass.
+    std::vector<CTransactionRef> spends;
+    for (const CTxMemPoolEntry& entry : m_mempool->entryAll()) {
+        if (SpendsTripwireScript(entry.GetTx())) spends.push_back(entry.GetSharedTx());
+    }
+    for (const auto& tx : spends) m_mempool->removeRecursive(*tx, MemPoolRemovalReason::REORG);
+}
+
 script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensus::Params& params)
 {
     ConsensusScriptVerifyFlags flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT};
@@ -2324,12 +2445,14 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_P2MR>(params, Consensus::DEPLOYMENT_P2MR);
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSHRINCS>(params, Consensus::DEPLOYMENT_P2MR);
     flags |= add_pending_flag<SCRIPT_VERIFY_BKCURVES>(params, Consensus::DEPLOYMENT_BKCURVES);
+    flags |= add_pending_flag<SCRIPT_VERIFY_TRIPWIRE>(params, Consensus::DEPLOYMENT_TRIPWIRE);
 
     return flags;
 }
 
 script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const ChainstateManager& chainman)
 {
+    AssertLockHeld(::cs_main);
     const Consensus::Params& consensusparams = chainman.GetConsensus();
 
     // BIP16 didn't become active until Apr 1 2012 (on mainnet, and
@@ -2379,11 +2502,21 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags |= SCRIPT_VERIFY_BKCURVES;
     }
 
+    // OP_TRIPSIG and OP_TRIPSHRINCS (bip-tripwire)
+    const bool tripwire{DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_TRIPWIRE)};
+    if (tripwire) {
+        flags |= SCRIPT_VERIFY_TRIPWIRE;
+    }
+
     // Note: flags returned from this function must also be included in
     // GetAllConsensusScriptFlags() above.
     Assume((chainman.m_all_consensus_script_flags & flags) == flags);
 
-    return flags;
+    // The tripwires tripped by an ancestor (bip-tripwire). They are chain state, not rules,
+    // so they are not consensus flags of their own.
+    script_verify_flags ret{flags};
+    if (tripwire) ret |= TrippedScriptFlags(block_index.pprev ? block_index.pprev->m_tripwire_tripped : 0);
+    return ret;
 }
 
 
@@ -2613,6 +2746,12 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     std::optional<CCheckQueueControl<CScriptCheck>> control;
     if (auto& queue = m_chainman.GetCheckQueue(); queue.HasThreads() && fScriptChecks) control.emplace(queue);
 
+    // bip-tripwire: each transaction's trips are decided from the outputs it spends, before it
+    // spends them, so that a spend of an output created earlier in the block trips. The block's
+    // own scripts still run under its ancestors' trips; its trips apply from the next block.
+    const TripwireLeaves tripwire{*pindex, m_chainman};
+    uint8_t trips{0};
+
     std::vector<int> prevheights;
     CAmount nFees = 0;
     int nInputs = 0;
@@ -2637,6 +2776,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
                 break;
             }
             nFees += txfee;
+            trips |= tripwire.Trips(tx, view);
             if (!MoneyRange(nFees)) {
                 state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-txns-accumulated-fee-outofrange",
                               "accumulated fee in the block out of range");
@@ -2730,6 +2870,18 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     if (fJustCheck) {
         return true;
     }
+
+    // Record the tripwires this block trips (bip-tripwire). They are a function of the block
+    // and the outputs it spends, so they do not depend on whether scripts were checked.
+    // (The spent coins are gone from the view by now; trips were computed before spending.)
+    pindex->m_tripwire_trips = trips;
+    pindex->m_tripwire_tripped = (pindex->pprev ? pindex->pprev->m_tripwire_tripped : 0) | trips;
+    if (trips) {
+        pindex->nStatus |= BLOCK_TRIPWIRE_TRIPS;
+    } else {
+        pindex->nStatus &= ~BLOCK_TRIPWIRE_TRIPS;
+    }
+    m_blockman.m_dirty_blockindex.insert(pindex);
 
     if (!m_blockman.WriteBlockUndo(blockundo, state, *pindex)) {
         return false;
@@ -3316,7 +3468,7 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex&
         if (!DisconnectTip(state, &disconnectpool)) {
             // This is likely a fatal error, but keep the mempool consistent,
             // just in case. Only remove from the mempool in this case.
-            MaybeUpdateMempoolForReorg(disconnectpool, false);
+            MaybeUpdateMempoolForReorg(disconnectpool, false, pindexOldTip->m_tripwire_tripped);
 
             // If we're unable to disconnect a block during normal operation,
             // then that is a failure of our local system -- we should abort
@@ -3360,7 +3512,7 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex&
                     // A system error occurred (disk space, database error, ...).
                     // Make the mempool consistent with the current tip, just in case
                     // any observers try to use it before shutdown.
-                    MaybeUpdateMempoolForReorg(disconnectpool, false);
+                    MaybeUpdateMempoolForReorg(disconnectpool, false, pindexOldTip ? pindexOldTip->m_tripwire_tripped : 0);
                     return false;
                 }
             } else {
@@ -3377,7 +3529,9 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex&
     if (fBlocksDisconnected) {
         // If any blocks were disconnected, disconnectpool may be non empty.  Add
         // any disconnected transactions back to the mempool.
-        MaybeUpdateMempoolForReorg(disconnectpool, true);
+        MaybeUpdateMempoolForReorg(disconnectpool, true, pindexOldTip->m_tripwire_tripped);
+    } else if (m_mempool && pindexOldTip) {
+        RemoveTripwireSpendsOnTrip(pindexOldTip->m_tripwire_tripped);
     }
     if (m_mempool) m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1);
 
@@ -3689,6 +3843,7 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* const
         if (!m_chain.Contains(*pindex)) break;
         pindex_was_in_chain = true;
         CBlockIndex* const disconnected_tip{m_chain.Tip()};
+        const uint8_t mempool_tripped{disconnected_tip->m_tripwire_tripped};
 
         // ActivateBestChain considers blocks already in m_chain
         // unconditionally valid already, so force disconnect away from it.
@@ -3699,7 +3854,7 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* const
         // transactions back to the mempool if disconnecting was successful,
         // and we're not doing a very deep invalidation (in which case
         // keeping the mempool up to date is probably futile anyway).
-        MaybeUpdateMempoolForReorg(disconnectpool, /* fAddToMempool = */ (++disconnected <= 10) && ret);
+        MaybeUpdateMempoolForReorg(disconnectpool, /* fAddToMempool = */ (++disconnected <= 10) && ret, mempool_tripped);
         if (!ret) return false;
         CBlockIndex* new_tip{m_chain.Tip()};
         assert(disconnected_tip->pprev == new_tip);

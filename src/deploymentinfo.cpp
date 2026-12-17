@@ -33,6 +33,8 @@ std::string DeploymentName(Consensus::BuriedDeployment dep)
         return "p2mr";
     case Consensus::DEPLOYMENT_BKCURVES:
         return "bkcurves";
+    case Consensus::DEPLOYMENT_TRIPWIRE:
+        return "tripwire";
     } // no default case, so the compiler can warn about missing cases
     return "";
 }
@@ -53,6 +55,8 @@ std::optional<Consensus::BuriedDeployment> GetBuriedDeployment(const std::string
         return Consensus::BuriedDeployment::DEPLOYMENT_P2MR;
     } else if (name == "bkcurves") {
         return Consensus::BuriedDeployment::DEPLOYMENT_BKCURVES;
+    } else if (name == "tripwire") {
+        return Consensus::BuriedDeployment::DEPLOYMENT_TRIPWIRE;
     }
     return std::nullopt;
 }

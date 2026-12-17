@@ -98,6 +98,9 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
         case Consensus::BuriedDeployment::DEPLOYMENT_BKCURVES:
             consensus.BKCurvesHeight = int{height};
             break;
+        case Consensus::BuriedDeployment::DEPLOYMENT_TRIPWIRE:
+            consensus.TripwireHeight = int{height};
+            break;
         }
     }
 
@@ -141,6 +144,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1815; // 90%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
+
+        consensus.tripwire_keys = {
+            "9a061feaca9b4b871d057ab0faa9498036410edcc9716436aaf126748476c1e0"_hex_v_u8,
+            "5d5827a4f42bd7fd0c751fcadad2eb7450064f4085e25e0f24ab9b60ab05b6199c751ccaaa95c3002c2f49b276cfe6de"_hex_v_u8,
+            "7d7e6780a3683204a4ae1c857c93c4723426e7ec5d0433eff498c56e2fc78f0d325f4c2acb0578d2c55624f1ab1562b6616114fb16e3ca745e566ea061b641cd"_hex_v_u8,
+            "302bb808785e6f2338075ebb3f793a626017e5dfe11e3c22c8320d65b7de3ae48858e0954222bf9decaf16767feb37d0"_hex_v_u8,
+        };
 
         ApplyDeploymentOptions(opts.dep_opts);
 
@@ -273,6 +283,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1512; // 75%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
 
+        consensus.tripwire_keys = {
+            "9a061feaca9b4b871d057ab0faa9498036410edcc9716436aaf126748476c1e0"_hex_v_u8,
+            "5d5827a4f42bd7fd0c751fcadad2eb7450064f4085e25e0f24ab9b60ab05b6199c751ccaaa95c3002c2f49b276cfe6de"_hex_v_u8,
+            "7d7e6780a3683204a4ae1c857c93c4723426e7ec5d0433eff498c56e2fc78f0d325f4c2acb0578d2c55624f1ab1562b6616114fb16e3ca745e566ea061b641cd"_hex_v_u8,
+            "302bb808785e6f2338075ebb3f793a626017e5dfe11e3c22c8320d65b7de3ae48858e0954222bf9decaf16767feb37d0"_hex_v_u8,
+        };
+
         ApplyDeploymentOptions(opts.dep_opts);
 
         consensus.nMinimumChainWork = uint256{"0000000000000000000000000000000000000000000017f49f702147f10c0eb6"};
@@ -380,6 +397,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1512; // 75%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
+
+        consensus.tripwire_keys = {
+            "9a061feaca9b4b871d057ab0faa9498036410edcc9716436aaf126748476c1e0"_hex_v_u8,
+            "5d5827a4f42bd7fd0c751fcadad2eb7450064f4085e25e0f24ab9b60ab05b6199c751ccaaa95c3002c2f49b276cfe6de"_hex_v_u8,
+            "7d7e6780a3683204a4ae1c857c93c4723426e7ec5d0433eff498c56e2fc78f0d325f4c2acb0578d2c55624f1ab1562b6616114fb16e3ca745e566ea061b641cd"_hex_v_u8,
+            "302bb808785e6f2338075ebb3f793a626017e5dfe11e3c22c8320d65b7de3ae48858e0954222bf9decaf16767feb37d0"_hex_v_u8,
+        };
 
         ApplyDeploymentOptions(opts.dep_opts);
 
@@ -533,6 +557,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1815; // 90%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
 
+        consensus.tripwire_keys = {
+            "9a061feaca9b4b871d057ab0faa9498036410edcc9716436aaf126748476c1e0"_hex_v_u8,
+            "5d5827a4f42bd7fd0c751fcadad2eb7450064f4085e25e0f24ab9b60ab05b6199c751ccaaa95c3002c2f49b276cfe6de"_hex_v_u8,
+            "7d7e6780a3683204a4ae1c857c93c4723426e7ec5d0433eff498c56e2fc78f0d325f4c2acb0578d2c55624f1ab1562b6616114fb16e3ca745e566ea061b641cd"_hex_v_u8,
+            "302bb808785e6f2338075ebb3f793a626017e5dfe11e3c22c8320d65b7de3ae48858e0954222bf9decaf16767feb37d0"_hex_v_u8,
+        };
+
         ApplyDeploymentOptions(options.dep_opts);
 
         pchMessageStart = kernel::GetSignetMessageStart(consensus.signet_challenge);
@@ -607,6 +638,7 @@ public:
         consensus.SegwitHeight = 0; // Always active unless overridden
         consensus.P2MRHeight = 1;   // Always active unless overridden
         consensus.BKCurvesHeight = 0; // Always active unless overridden
+        consensus.TripwireHeight = 0; // Always active unless overridden
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 24 * 60 * 60; // one day
@@ -621,6 +653,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 108; // 75%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 144; // Faster than normal for regtest (144 instead of 2016)
+
+        consensus.tripwire_keys = {
+            "5fd158775c70d081ac7712dce6941e860ca29724bf8cc24a44ecd7fe820f72de"_hex_v_u8,
+            "ef44268191054c8dcf1cd2ac00d9e4bae7be2938f890d96b8ed95c939cd9b683aabbd546d457221df4de0956dff328f5"_hex_v_u8,
+            "1add6d5a73bad5bbaaf8eeebb81aa495e8e4820ee994fa877a395b4133545e50df2d771c654f30932061d01abbef739b9ce8a4374b5a889279d69e825c9e1d72"_hex_v_u8,
+            "f1aef3238f16f51b649e61222864501f094c636e1ed3f7b8e072a063ca562eff63732f3aa4689c27affc655c93900cae"_hex_v_u8,
+        };
 
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};

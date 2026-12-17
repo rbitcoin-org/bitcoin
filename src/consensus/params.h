@@ -37,8 +37,10 @@ enum BuriedDeployment : int16_t {
     DEPLOYMENT_P2MR,
     // bk383 and bk511 keys in tapscript (bip-bk-tapscript).
     DEPLOYMENT_BKCURVES,
+    // OP_TRIPSIG and OP_TRIPSHRINCS in tapscript, and the trips (bip-tripwire).
+    DEPLOYMENT_TRIPWIRE,
 };
-constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_BKCURVES; }
+constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_TRIPWIRE; }
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
@@ -124,10 +126,18 @@ struct Params {
      * -testactivationheight=bkcurves@<height> sets the height. A height stands in for the
      * deployment until it has one. */
     int BKCurvesHeight{std::numeric_limits<int>::max()};
+    /** Block height at which OP_TRIPSIG and OP_TRIPSHRINCS (bip-tripwire) become active, and
+     * blocks start to trip tripwires. Regtest activates them at genesis; no other network
+     * deploys them by default. -testactivationheight=tripwire@<height> sets the height. */
+    int TripwireHeight{std::numeric_limits<int>::max()};
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV, segwit and taproot activations. */
     int MinBIP9WarningHeight;
     std::array<BIP9Deployment,MAX_VERSION_BITS_DEPLOYMENTS> vDeployments;
+    /** bip-tripwire keys: the OP_CHECKSIG tripwires of 32-, 48- and 64-byte keys, then the
+     *  OP_CHECKSHRINCS tripwire. A tapscript spend of the leaf <key> OP_CHECKSIG (OP_CHECKSHRINCS for
+     *  the last) trips that tripwire. NUMS keys, except on regtest. */
+    std::array<std::vector<unsigned char>, 4> tripwire_keys;
     /** Proof of work parameters */
     uint256 powLimit;
     bool fPowAllowMinDifficultyBlocks;
@@ -173,6 +183,8 @@ struct Params {
             return P2MRHeight;
         case DEPLOYMENT_BKCURVES:
             return BKCurvesHeight;
+        case DEPLOYMENT_TRIPWIRE:
+            return TripwireHeight;
         } // no default case, so the compiler can warn about missing cases
         return std::numeric_limits<int>::max();
     }

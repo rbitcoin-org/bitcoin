@@ -888,10 +888,20 @@ protected:
      *
      * Passing fAddToMempool=false will skip trying to add the transactions back,
      * and instead just erase from the mempool as needed.
+     *
+     * mempool_tripped is the tripwires tripped for the next block of the tip the
+     * mempool was checked against (bip-tripwire). When the current tip's differ, the
+     * mempool's OP_TRIPSIG and OP_TRIPSHRINCS spends are dropped before any
+     * transaction is added back, so those added back are checked under the new ones.
      */
     void MaybeUpdateMempoolForReorg(
         DisconnectedBlockTransactions& disconnectpool,
-        bool fAddToMempool) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_mempool->cs);
+        bool fAddToMempool,
+        uint8_t mempool_tripped) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_mempool->cs);
+
+    /** bip-tripwire: drop the mempool's OP_TRIPSIG and OP_TRIPSHRINCS spends when a tripwire
+     *  is tripped for the next block that is not in mempool_tripped. */
+    void RemoveTripwireSpendsOnTrip(uint8_t mempool_tripped) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_mempool->cs);
 
     /** Check warning conditions and do some notifications on new chain tip set. */
     void UpdateTip(const CBlockIndex* pindexNew)
@@ -1442,11 +1452,16 @@ inline constexpr script_verify_flags CONSENSUS_SCRIPT_VERIFY_FLAGS{
     | SCRIPT_VERIFY_P2MR
     | SCRIPT_VERIFY_CHECKSHRINCS
     | SCRIPT_VERIFY_BKCURVES
+    | SCRIPT_VERIFY_TRIPWIRE
 };
 
-// Returns the script flags which should be checked for a given block
-// (a subset of CONSENSUS_SCRIPT_VERIFY_FLAGS)
-script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const ChainstateManager& chainman);
+// Returns the script flags which should be checked for a given block: a subset of
+// CONSENSUS_SCRIPT_VERIFY_FLAGS, with the SCRIPT_VERIFY_TRIPPED_* flags of the tripwires
+// its ancestors tripped (bip-tripwire)
+script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+/** bip-tripwire: the script flags of a mask of tripped tripwires (TRIPWIRE_SIG32 etc.). */
+script_verify_flags TrippedScriptFlags(uint8_t tripped);
 
 /** The context CheckInputScripts is called in, which decides how a
  *  script failure is reported: as a consensus failure for blocks,

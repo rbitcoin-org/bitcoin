@@ -261,6 +261,10 @@ OP_CHECKSHRINCS = CScriptOp(0xd2)
 OP_CHECKSHRINCSVERIFY = CScriptOp(0xd3)
 OP_CHECKSHRINCSADD = CScriptOp(0xd4)
 
+# bip-tripwire opcodes (Tapscript), redefined from OP_SUCCESS213-214
+OP_TRIPSIG = CScriptOp(0xd5)
+OP_TRIPSHRINCS = CScriptOp(0xd6)
+
 OP_INVALIDOPCODE = CScriptOp(0xff)
 
 OPCODE_NAMES.update({
@@ -379,6 +383,8 @@ OPCODE_NAMES.update({
     OP_CHECKSHRINCS: 'OP_CHECKSHRINCS',
     OP_CHECKSHRINCSVERIFY: 'OP_CHECKSHRINCSVERIFY',
     OP_CHECKSHRINCSADD: 'OP_CHECKSHRINCSADD',
+    OP_TRIPSIG: 'OP_TRIPSIG',
+    OP_TRIPSHRINCS: 'OP_TRIPSHRINCS',
     OP_INVALIDOPCODE: 'OP_INVALIDOPCODE',
 })
 
@@ -949,7 +955,8 @@ def taproot_construct(pubkey, scripts=None, treat_internal_as_infinity=False):
     return TaprootInfo(CScript([OP_1, tweaked]), pubkey, negated + 0, tweak, leaves, h, tweaked)
 
 def is_op_success(o):
-    """Whether o is an OP_SUCCESSx with the deployments of regtest, where bip-checkshrincs defines 0xd2-0xd4."""
-    if 0xd2 <= o <= 0xd4:
+    """Whether o is an OP_SUCCESSx with the deployments of regtest, where bip-checkshrincs defines 0xd2-0xd4
+    and bip-tripwire 0xd5-0xd6."""
+    if 0xd2 <= o <= 0xd6:
         return False
     return o == 0x50 or o == 0x62 or o == 0x89 or o == 0x8a or o == 0x8d or o == 0x8e or (o >= 0x7e and o <= 0x81) or (o >= 0x83 and o <= 0x86) or (o >= 0x95 and o <= 0x99) or (o >= 0xbb and o <= 0xfe)
