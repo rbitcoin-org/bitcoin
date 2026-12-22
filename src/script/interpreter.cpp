@@ -18,11 +18,16 @@
 #include <uint256.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <compare>
 #include <cstring>
+#include <iterator>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 typedef std::vector<unsigned char> valtype;
 
@@ -65,7 +70,8 @@ bool CastToBool(const valtype& vch)
  */
 #define stacktop(i) (stack.at(size_t(int64_t(stack.size()) + int64_t{i})))
 #define altstacktop(i) (altstack.at(size_t(int64_t(altstack.size()) + int64_t{i})))
-static inline void popstack(std::vector<valtype>& stack)
+template <typename Item>
+static inline void popstack(std::vector<Item>& stack)
 {
     if (stack.empty())
         throw std::runtime_error("popstack(): stack empty");
@@ -458,8 +464,95 @@ static bool EvalChecksig(const valtype& sig, const valtype& pubkey, CScript::con
     assert(false);
 }
 
-bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& script, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror)
+/** The result of one of the five hash opcodes. */
+static valtype HashItem(const valtype& vch, opcodetype opcode)
 {
+    valtype vchHash((opcode == OP_RIPEMD160 || opcode == OP_SHA1 || opcode == OP_HASH160) ? 20 : 32);
+    if (opcode == OP_RIPEMD160)
+        CRIPEMD160().Write(vch.data(), vch.size()).Finalize(vchHash.data());
+    else if (opcode == OP_SHA1)
+        CSHA1().Write(vch.data(), vch.size()).Finalize(vchHash.data());
+    else if (opcode == OP_SHA256)
+        CSHA256().Write(vch.data(), vch.size()).Finalize(vchHash.data());
+    else if (opcode == OP_HASH160)
+        CHash160().Write(vch).Finalize(vchHash);
+    else if (opcode == OP_HASH256)
+        CHash256().Write(vch).Finalize(vchHash);
+    return vchHash;
+}
+
+namespace {
+
+/**
+ * Stack item of the scripts that may hold items above MAX_SCRIPT_ELEMENT_SIZE.
+ *
+ * Copying, hashing and testing an item are not charged to the validation weight, so a script can
+ * repeat them on the same bytes at every opcode. No opcode edits an item in place, so copies of an
+ * item share it. An item above MAX_SCRIPT_ELEMENT_SIZE also keeps its truth value and its hashes, and
+ * a script then reads such an item once for each, however often it repeats them. OP_EQUAL still
+ * compares the bytes of two items that are not copies of each other.
+ */
+class SharedStackItem
+{
+    struct Memo {
+        const bool is_true;
+        //! Results of OP_RIPEMD160, OP_SHA1 and OP_SHA256. Empty until a script needs them.
+        std::array<valtype, 3> hashes{};
+    };
+    struct Data {
+        const valtype bytes;
+        const std::unique_ptr<Memo> memo; //!< Only for an item above MAX_SCRIPT_ELEMENT_SIZE.
+
+        explicit Data(valtype&& vch)
+            : bytes{std::move(vch)},
+              memo{bytes.size() > MAX_SCRIPT_ELEMENT_SIZE ? new Memo{.is_true = CastToBool(bytes)} : nullptr} {}
+    };
+    std::shared_ptr<const Data> m_data;
+
+    /** The result of OP_RIPEMD160, OP_SHA1 or OP_SHA256, for an item with a memo. */
+    const valtype& BaseHash(opcodetype opcode) const
+    {
+        static_assert(OP_SHA1 == OP_RIPEMD160 + 1 && OP_SHA256 == OP_RIPEMD160 + 2);
+        valtype& hash{m_data->memo->hashes.at(opcode - OP_RIPEMD160)};
+        if (hash.empty()) hash = HashItem(m_data->bytes, opcode);
+        return hash;
+    }
+
+public:
+    SharedStackItem(valtype vch) : m_data{std::make_shared<const Data>(std::move(vch))} {}
+
+    operator const valtype&() const { return m_data->bytes; }
+    size_t size() const { return m_data->bytes.size(); }
+
+    friend bool operator==(const SharedStackItem& a, const SharedStackItem& b)
+    {
+        return a.m_data == b.m_data || a.m_data->bytes == b.m_data->bytes;
+    }
+
+    friend bool CastToBool(const SharedStackItem& item)
+    {
+        return item.m_data->memo ? item.m_data->memo->is_true : ::CastToBool(item.m_data->bytes);
+    }
+
+    friend valtype HashItem(const SharedStackItem& item, opcodetype opcode)
+    {
+        if (!item.m_data->memo) return ::HashItem(item.m_data->bytes, opcode);
+        // OP_HASH160 and OP_HASH256 hash the SHA256 of the item.
+        if (opcode == OP_HASH160) return ::HashItem(item.BaseHash(OP_SHA256), OP_RIPEMD160);
+        if (opcode == OP_HASH256) return ::HashItem(item.BaseHash(OP_SHA256), OP_SHA256);
+        return item.BaseHash(opcode);
+    }
+};
+// A std::vector copies its elements to grow, instead of moving them, if a move may throw.
+static_assert(std::is_nothrow_move_constructible_v<SharedStackItem>);
+
+} // namespace
+
+/** EvalScript, for a stack of valtype or of SharedStackItem. The results are the same. */
+template <typename Item>
+static bool EvalScriptImpl(std::vector<Item>& stack, const CScript& script, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror)
+{
+    using std::swap;
     static const CScriptNum bnZero(0);
     static const CScriptNum bnOne(1);
     // static const CScriptNum bnFalse(0);
@@ -477,7 +570,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
     opcodetype opcode;
     valtype vchPushValue;
     ConditionStack vfExec;
-    std::vector<valtype> altstack;
+    std::vector<Item> altstack;
     set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
     if ((sigversion == SigVersion::BASE || sigversion == SigVersion::WITNESS_V0) && script.size() > MAX_SCRIPT_SIZE) {
         return set_error(serror, SCRIPT_ERR_SCRIPT_SIZE);
@@ -663,7 +756,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     {
                         if (stack.size() < 1)
                             return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                        valtype& vch = stacktop(-1);
+                        const valtype& vch = stacktop(-1);
                         // Tapscript requires minimal IF/NOTIF inputs as a consensus rule.
                         if (sigversion == SigVersion::TAPSCRIPT) {
                             // The input argument to the OP_IF and OP_NOTIF opcodes must be either
@@ -757,8 +850,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // (x1 x2 -- x1 x2 x1 x2)
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype vch1 = stacktop(-2);
-                    valtype vch2 = stacktop(-1);
+                    Item vch1 = stacktop(-2);
+                    Item vch2 = stacktop(-1);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                 }
@@ -769,9 +862,9 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // (x1 x2 x3 -- x1 x2 x3 x1 x2 x3)
                     if (stack.size() < 3)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype vch1 = stacktop(-3);
-                    valtype vch2 = stacktop(-2);
-                    valtype vch3 = stacktop(-1);
+                    Item vch1 = stacktop(-3);
+                    Item vch2 = stacktop(-2);
+                    Item vch3 = stacktop(-1);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                     stack.push_back(vch3);
@@ -783,8 +876,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // (x1 x2 x3 x4 -- x1 x2 x3 x4 x1 x2)
                     if (stack.size() < 4)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype vch1 = stacktop(-4);
-                    valtype vch2 = stacktop(-3);
+                    Item vch1 = stacktop(-4);
+                    Item vch2 = stacktop(-3);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                 }
@@ -795,8 +888,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // (x1 x2 x3 x4 x5 x6 -- x3 x4 x5 x6 x1 x2)
                     if (stack.size() < 6)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype vch1 = stacktop(-6);
-                    valtype vch2 = stacktop(-5);
+                    Item vch1 = stacktop(-6);
+                    Item vch2 = stacktop(-5);
                     stack.erase(stack.end()-6, stack.end()-4);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
@@ -818,7 +911,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // (x - 0 | x x)
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype vch = stacktop(-1);
+                    Item vch = stacktop(-1);
                     if (CastToBool(vch))
                         stack.push_back(vch);
                 }
@@ -846,7 +939,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // (x -- x x)
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype vch = stacktop(-1);
+                    Item vch = stacktop(-1);
                     stack.push_back(vch);
                 }
                 break;
@@ -865,7 +958,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // (x1 x2 -- x1 x2 x1)
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype vch = stacktop(-2);
+                    Item vch = stacktop(-2);
                     stack.push_back(vch);
                 }
                 break;
@@ -881,7 +974,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     popstack(stack);
                     if (n < 0 || n >= (int)stack.size())
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype vch = stacktop(-n-1);
+                    Item vch = stacktop(-n-1);
                     if (opcode == OP_ROLL)
                         stack.erase(stack.end()-n-1);
                     stack.push_back(vch);
@@ -914,7 +1007,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // (x1 x2 -- x2 x1 x2)
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype vch = stacktop(-1);
+                    Item vch = stacktop(-1);
                     stack.insert(stack.end()-2, vch);
                 }
                 break;
@@ -941,8 +1034,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // (x1 x2 - bool)
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype& vch1 = stacktop(-2);
-                    valtype& vch2 = stacktop(-1);
+                    const Item& vch1 = stacktop(-2);
+                    const Item& vch2 = stacktop(-1);
                     bool fEqual = (vch1 == vch2);
                     // OP_NOTEQUAL is disabled because it would be too easy to say
                     // something like n != 1 and have some wiseguy pass in 1 with extra
@@ -1078,18 +1171,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // (in -- hash)
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-                    valtype& vch = stacktop(-1);
-                    valtype vchHash((opcode == OP_RIPEMD160 || opcode == OP_SHA1 || opcode == OP_HASH160) ? 20 : 32);
-                    if (opcode == OP_RIPEMD160)
-                        CRIPEMD160().Write(vch.data(), vch.size()).Finalize(vchHash.data());
-                    else if (opcode == OP_SHA1)
-                        CSHA1().Write(vch.data(), vch.size()).Finalize(vchHash.data());
-                    else if (opcode == OP_SHA256)
-                        CSHA256().Write(vch.data(), vch.size()).Finalize(vchHash.data());
-                    else if (opcode == OP_HASH160)
-                        CHash160().Write(vch).Finalize(vchHash);
-                    else if (opcode == OP_HASH256)
-                        CHash256().Write(vch).Finalize(vchHash);
+                    valtype vchHash{HashItem(stacktop(-1), opcode)};
                     popstack(stack);
                     stack.push_back(vchHash);
                 }
@@ -1113,8 +1195,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
 
-                    valtype& vchSig    = stacktop(-2);
-                    valtype& vchPubKey = stacktop(-1);
+                    const valtype& vchSig    = stacktop(-2);
+                    const valtype& vchPubKey = stacktop(-1);
 
                     bool fSuccess = true;
                     if (!EvalChecksig(vchSig, vchPubKey, pbegincodehash, pend, execdata, flags, checker, sigversion, serror, fSuccess)) return false;
@@ -1231,7 +1313,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // Drop the signature in pre-segwit scripts but not segwit scripts
                     for (int k = 0; k < nSigsCount; k++)
                     {
-                        valtype& vchSig = stacktop(-isig-k);
+                        const valtype& vchSig = stacktop(-isig-k);
                         if (sigversion == SigVersion::BASE) {
                             int found = FindAndDelete(scriptCode, CScript() << vchSig);
                             if (found > 0 && (flags & SCRIPT_VERIFY_CONST_SCRIPTCODE))
@@ -1242,8 +1324,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     bool fSuccess = true;
                     while (fSuccess && nSigsCount > 0)
                     {
-                        valtype& vchSig    = stacktop(-isig);
-                        valtype& vchPubKey = stacktop(-ikey);
+                        const valtype& vchSig    = stacktop(-isig);
+                        const valtype& vchPubKey = stacktop(-ikey);
 
                         // Note how this makes the exact order of pubkey/signature evaluation
                         // distinguishable by CHECKMULTISIG NOT if the STRICTENC flag is set.
@@ -1326,6 +1408,11 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
         return set_error(serror, SCRIPT_ERR_UNBALANCED_CONDITIONAL);
 
     return set_success(serror);
+}
+
+bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& script, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror)
+{
+    return EvalScriptImpl(stack, script, flags, checker, sigversion, execdata, serror);
 }
 
 bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& script, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror)
@@ -1960,6 +2047,18 @@ template class GenericTransactionSignatureChecker<CMutableTransaction>;
 
 /** Execute the script of a witness program spend (exec_script), with the remaining witness elements
  *  (stack) as its initial stack. */
+/** Run a witness script on its initial stack, and check the stack it leaves. */
+template <typename Item>
+static bool RunWitnessScript(std::vector<Item> stack, const CScript& exec_script, script_verify_flags flags, SigVersion sigversion, const BaseSignatureChecker& checker, ScriptExecutionData& execdata, ScriptError* serror)
+{
+    if (!EvalScriptImpl(stack, exec_script, flags, checker, sigversion, execdata, serror)) return false;
+
+    // Scripts inside witness implicitly require cleanstack behaviour
+    if (stack.size() != 1) return set_error(serror, SCRIPT_ERR_CLEANSTACK);
+    if (!CastToBool(stack.back())) return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
+    return true;
+}
+
 static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec_script, script_verify_flags flags, SigVersion sigversion, const BaseSignatureChecker& checker, ScriptExecutionData& execdata, ScriptError* serror)
 {
     // A tapscript that contains OP_CHECKSHRINCS*, anywhere, may hold and push elements of up to
@@ -1998,12 +2097,11 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
     }
 
     // Run the script interpreter.
-    if (!EvalScript(stack, exec_script, flags, checker, sigversion, execdata, serror)) return false;
-
-    // Scripts inside witness implicitly require cleanstack behaviour
-    if (stack.size() != 1) return set_error(serror, SCRIPT_ERR_CLEANSTACK);
-    if (!CastToBool(stack.back())) return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
-    return true;
+    if (execdata.m_max_element_size > MAX_SCRIPT_ELEMENT_SIZE) {
+        std::vector<SharedStackItem> shared_stack{std::make_move_iterator(stack.begin()), std::make_move_iterator(stack.end())};
+        return RunWitnessScript(std::move(shared_stack), exec_script, flags, sigversion, checker, execdata, serror);
+    }
+    return RunWitnessScript(std::move(stack), exec_script, flags, sigversion, checker, execdata, serror);
 }
 
 uint256 ComputeTapleafHash(uint8_t leaf_version, std::span<const unsigned char> script)
